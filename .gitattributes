@@ -10,3 +10,5 @@
 *.blend binary
 *.gif binary
 *.mp4 binary
+# Preserve exported Git patch bytes; context indentation belongs to upstream.
+docs/upstream/*.patch -text -whitespace

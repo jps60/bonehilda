@@ -4,6 +4,12 @@ This is a Valheim workspace for mod development, gameplay tools, configuration, 
 
 Keep each mod's identity, versions, dependencies, and release artifacts separate. The Bonehilda delivery workflow below applies to requested Bonehilda builds; unrelated Valheim work should use its own appropriate checks and packaging.
 
+## TrophyPercent upstream compatibility
+
+Keep TrophyPercent fixes suitable for integration into https://github.com/Combifightet/ValheimTrophyPercent. Preserve upstream's author, version ownership, plugin identity and project layout in the upstream proposal; keep standalone packaging and profile installation separate. Maintain the reviewed patch and validation notes in `docs/upstream` when changing the proposed integration.
+
+Do not create or push a TrophyPercent pull request until the user explicitly instructs you to. Preparing and checking a local patch does not authorize publishing it.
+
 # Bonehilda delivery instructions
 
 The user has authorized the following standing workflow for every requested build:

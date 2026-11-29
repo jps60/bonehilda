@@ -1,0 +1,992 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 15a18c247548d2bfc31ab180e3657e5f717dac66..f8066aa6dfa7736bbe4e079db437122f3db220d3 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -1,3 +1,9 @@
++## Unreleased
++- Supplement missing vanilla kill statistics with saved per-character fallback counts, without changing achievement stats or world network data.
++- Keep pinned trophies visible at zero kills and display the recorded total.
++- Replace misleading estimates and saved multiplayer countdowns with observed local loot counters or an explicit base chance when unavailable. Respect star tiers and NoPseudoDrops.
++- Add optional dynamic placement beneath MinimalStatusEffects and compact icon-first pinned rows; retain standalone positioning.
++- Add portable reference-library overrides and tracking regression checks. Preserve plugin GUID, existing pins, author and release version pending maintainer review.
+ ## v1.4.0
+ - Miniboss glow is 60% as wide as the boss glow; the biome dividers are twice as thick and half as opaque.
+ - Kriegen is in the Deep North and Frost Blob in the Mountains (matched by name parts, so prefab spelling no longer matters).
+diff --git a/Readme.md b/Readme.md
+index 0b29903e45177f88b8190cc51b6c35de26dd2ed5..10c9d19d177a15a2ec1a5d0fa9dee0d381a9f591 100644
+--- a/Readme.md
++++ b/Readme.md
+@@ -11,20 +11,15 @@
+ - **Undiscovered Trophies:** Everything you have not found yet shows up as a "?" tile labeled "Not discovered yet".
+ - **Global Counter:** Tracks your overall trophy collection progress.
+ 
+-### How the "Pity-Timer" works
++### Drop information and recorded kills
+ 
+-Valheim uses a pseudo-random "pity timer" rather than a flat percentage: after a
+-number of kills without a drop, the trophy is _guaranteed_.
++Pinned rows show recorded kills and drop information. A saved per-character fallback supplements vanilla kill statistics for locally owned enemies killed with your participation. Pinned trophies remain visible before the first recorded kill.
+ 
+-- **Persistent counter:** Since Valheim 1.0.20 the counter is kept by the game
+-  even across restarts, so the mod reads it directly and shows the exact kills remaining.
+-- **Estimates:** If the mod cannot find the game's live counter, it falls back
+-  to an estimate based on the base drop chance and your lifetime kills. Those
+-  values are shown with a `~` prefix.
+-<!-- - **Getting Lucky:** You can absolutely get a trophy _before_ the counter
+-  reaches zero! If you get lucky, the trophy drops and the game instantly rolls
+-  a brand new timer. -->
++For low-chance drops, an observed local loot roll can establish an exact local counter. The `Local` label means that client must generate the loot; another multiplayer client can use a different counter. A credited kill invalidates the previous observation, and a new local loot roll re-establishes it. Without a verified counter, the display shows the base chance rather than a fabricated countdown. Star tiers remain separate and the HUD identifies its zero-star reading. The mod does not alter drop rates, game counters or vanilla achievement statistics.
+ 
++With MinimalStatusEffects installed, pinned rows follow its visible effects dynamically. Configure `HUD.FollowMinimalStatusEffects`, `HUD.EffectGap` and the standalone `HUD.Position`. MinimalStatusEffects remains optional; trophy icons and compact labels also work without it.
++
++For build instructions, regression coverage and the outstanding gameplay matrix, see [development notes](docs/DEVELOPMENT.md).
+ ## Configuration
+ 
+ Settings live in `BepInEx/config/Combifightet.TrophyPercent.cfg`. Changes apply
+diff --git a/ValheimTrophyPercent/HudPosition.cs b/ValheimTrophyPercent/HudPosition.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..f6ad91a0f2eac57f83e42607b5be75bb9dd80b3c
+--- /dev/null
++++ b/ValheimTrophyPercent/HudPosition.cs
+@@ -0,0 +1,62 @@
++using System;
++using BepInEx.Bootstrap;
++using HarmonyLib;
++using UnityEngine;
++namespace ValheimTrophyPercent
++{
++    // LateUpdate follows both vanilla and MinimalStatusEffects layout, without referencing its DLL.
++    public class TrophyHudPosition : MonoBehaviour
++    {
++        readonly Vector3[] corners = new Vector3[4];
++        static readonly string[] VisualNames = { "Icon", "Name", "TimeText" };
++        float iconOffset = 16f;
++        static readonly System.Reflection.FieldInfo Effects = AccessTools.Field(typeof(Hud), "m_statusEffects");
++        void LateUpdate()
++        {
++            var rect = (RectTransform)transform;
++            var config = ValheimMod.Instance;
++            rect.pivot = new Vector2(1, 1);
++            rect.anchoredPosition = config.HudPosition.Value;
++            if (!config.FollowStatusEffects.Value ||
++                !Chainloader.PluginInfos.ContainsKey("randyknapp.mods.minimalstatuseffects") || Hud.instance == null) return;
++            var root = Hud.instance.m_statusEffectListRoot;
++            if (root == null || !root.gameObject.activeInHierarchy) return;
++            var parent = (RectTransform)rect.parent;
++            root.GetWorldCorners(corners);
++            var origin = parent.InverseTransformPoint(root.position);
++            float left = origin.x + iconOffset;
++            float bottom = origin.y + 16f;
++            bool any = false;
++            var effects = Effects?.GetValue(Hud.instance) as System.Collections.Generic.List<RectTransform>;
++            if (effects == null) return;
++            foreach (var effect in effects)
++            {
++                if (effect == null || !effect.gameObject.activeInHierarchy) continue;
++                // The status root and row rectangles contain unused layout space.
++                // Align with the actual icon column and measure visible graphics instead.
++                var icon = effect.Find("Icon") as RectTransform;
++                if (icon != null && !any)
++                {
++                    icon.GetWorldCorners(corners);
++                    left = parent.InverseTransformPoint(corners[0]).x;
++                    iconOffset = left - origin.x;
++                }
++                foreach (string name in VisualNames)
++                {
++                    var visual = effect.Find(name) as RectTransform;
++                    if (visual == null || !visual.gameObject.activeInHierarchy) continue;
++                    visual.GetWorldCorners(corners);
++                    foreach (var corner in corners)
++                    {
++                        float y = parent.InverseTransformPoint(corner).y;
++                        bottom = any ? Math.Min(bottom, y) : y;
++                        any = true;
++                    }
++                }
++            }
++            // With zero effects use the root's top edge, not its unused configured height.
++            rect.pivot = new Vector2(0, 1);
++            rect.localPosition = new Vector3(left, bottom - Math.Max(0, config.EffectGap.Value), rect.localPosition.z);
++        }
++    }
++}
+diff --git a/ValheimTrophyPercent/ProgressList.cs b/ValheimTrophyPercent/ProgressList.cs
+index 389920f501a84c9cbbee70d280c2e833ecf247c4..c780d94760aa3f562016cfa71ddbd0b1c30ebb7a 100644
+--- a/ValheimTrophyPercent/ProgressList.cs
++++ b/ValheimTrophyPercent/ProgressList.cs
+@@ -36,10 +36,10 @@ namespace ValheimTrophyPercent
+ 
+                 // Offset down by 260 pixels (below the minimap's default footprint) and 30 pixels left
+                 Container.anchoredPosition = new Vector2(-30, -260);
+-                Container.sizeDelta = new Vector2(250, 0); // Allow it to shrink
++                Container.sizeDelta = new Vector2(220, 0); // Allow it to shrink
+ 
+                 VerticalLayoutGroup layout = PinnedPanel.AddComponent<VerticalLayoutGroup>();
+-                layout.childAlignment = TextAnchor.UpperRight;
++                layout.childAlignment = TextAnchor.UpperLeft;
+                 layout.spacing = 2f;
+                 // Stop the layout from spreading elements across the screen
+                 layout.childControlHeight = true;
+@@ -51,6 +51,7 @@ namespace ValheimTrophyPercent
+                 ContentSizeFitter fitter = PinnedPanel.AddComponent<ContentSizeFitter>();
+                 fitter.verticalFit = ContentSizeFitter.FitMode.MinSize;
+ 
++                if (PinnedPanel.GetComponent<TrophyHudPosition>() == null) PinnedPanel.AddComponent<TrophyHudPosition>();
+                 SafeUpdate();
+             }
+         }
+@@ -105,13 +106,6 @@ namespace ValheimTrophyPercent
+ 
+             foreach (string trophyPrefab in TrophyManager.PinnedTrophies)
+             {
+-                // Check if the enemy has ever been killed by this character
+-                string enemyKey;
+-                if (TrophyManager.TrophyToEnemy.TryGetValue(trophyPrefab, out enemyKey))
+-                {
+-                    if (TrophyManager.GetKillCount(enemyKey) <= 0) continue; // Hide the HUD element if zero kills
+-                }
+-
+                 GameObject prefab = ObjectDB.instance.GetItemPrefab(trophyPrefab);
+                 if (prefab == null) continue;
+ 
+@@ -133,12 +127,12 @@ namespace ValheimTrophyPercent
+             row.transform.SetParent(PinnedPanel.transform, false);
+ 
+             LayoutElement layoutElement = row.AddComponent<LayoutElement>();
+-            layoutElement.minHeight = 30f;
+-            layoutElement.minWidth = 250f;
++            layoutElement.minHeight = 56f;
++            layoutElement.minWidth = 220f;
+ 
+             HorizontalLayoutGroup rowLayout = row.AddComponent<HorizontalLayoutGroup>();
+-            rowLayout.spacing = 10f;
+-            rowLayout.childAlignment = TextAnchor.MiddleRight;
++            rowLayout.spacing = 8f;
++            rowLayout.childAlignment = TextAnchor.MiddleLeft;
+ 
+             // disable forced expansion to prevent the icon from stretching vertically
+             rowLayout.childControlWidth = false;
+@@ -146,34 +140,31 @@ namespace ValheimTrophyPercent
+             rowLayout.childForceExpandWidth = false;
+             rowLayout.childForceExpandHeight = false;
+ 
+-            // Live pity counter if the game exposes it, otherwise a kill-count estimate
+-            bool isPredicted;
+-            int remaining = TrophyManager.GetRemainingKills(trophyPrefab, out isPredicted);
+-
+-            // Prefix a tilde if this isn't an absolutely certain counter
+-            string prefix = isPredicted ? "~" : "";
+-            string displayText = $"{prefix}{remaining} Left - {localizedName}";
++            string displayText = TrophyManager.HudText(trophyPrefab, localizedName);
+ 
+             GameObject textObj = UnityEngine.Object.Instantiate(Hud.instance.m_hoverName.gameObject, row.transform);
+             textObj.name = "Text";
+ 
+             TMP_Text text = textObj.GetComponent<TMP_Text>();
+             text.text = displayText;
+-            text.fontSize = 18;
++            text.fontSize = 16;
+             text.color = Color.white;
+-            text.alignment = TextAlignmentOptions.Right;
++            text.alignment = TextAlignmentOptions.Left;
++            text.textWrappingMode = TextWrappingModes.Normal;
++            text.overflowMode = TextOverflowModes.Ellipsis;
+             text.raycastTarget = false; // Disable Raycasts on text
+-            text.GetComponent<RectTransform>().sizeDelta = new Vector2(200, 30);
++            text.GetComponent<RectTransform>().sizeDelta = new Vector2(180, 56);
+             textObj.SetActive(true);
+ 
+             // Add Icon
+             GameObject iconObj = new GameObject("Icon");
+             iconObj.transform.SetParent(row.transform, false);
++            iconObj.transform.SetAsFirstSibling();
+             Image img = iconObj.AddComponent<Image>();
+             img.sprite = icon;
+             img.preserveAspect = true;
+             img.raycastTarget = false; // Disable Raycasts on image
+-            iconObj.GetComponent<RectTransform>().sizeDelta = new Vector2(25, 25);
++            iconObj.GetComponent<RectTransform>().sizeDelta = new Vector2(32, 32);
+         }
+     }
+ }
+diff --git a/ValheimTrophyPercent/Tracking.cs b/ValheimTrophyPercent/Tracking.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..b549838ab1124f36d0f589533989985f2bb94270
+--- /dev/null
++++ b/ValheimTrophyPercent/Tracking.cs
+@@ -0,0 +1,121 @@
++using System;
++using System.Globalization;
++using System.Collections.Generic;
++using System.Runtime.CompilerServices;
++using HarmonyLib;
++
++
++namespace ValheimTrophyPercent
++{
++    public static class DropReader
++    {
++        // Loaded player counters may belong to an earlier world or loot owner.
++        // Only a roll observed in this session establishes a usable local counter.
++        static readonly Dictionary<int, int> observed = new Dictionary<int, int>();
++        static int Key(string trophy, float chance) => unchecked(trophy.GetStableHashCode() + (int)(chance * 1000f));
++
++        public static void Clear() => observed.Clear();
++
++        public static void ObserveLocalRoll(string trophy, float chance)
++        {
++            int key = Key(trophy, chance);
++            observed.Remove(key);
++            int value;
++            if (chance > 0 && chance <= .3f && ZoneSystem.instance != null &&
++                !ZoneSystem.instance.GetGlobalKey(GlobalKeys.NoPseudoDrops) &&
++                CharacterDrop.s_pseudoCounter.TryGetValue(key, out value)) observed[key] = value;
++        }
++
++        public static void InvalidateOnKill()
++        {
++            // Clear conservatively even for unknown/modded creature mappings. Vanilla
++            // registers a kill before rolling its loot; a local roll then re-establishes
++            // its counter. A remote roll cannot silently leave an old number visible.
++            observed.Clear();
++        }
++
++        [HarmonyPatch(typeof(Player), nameof(Player.Load))]
++        static class PlayerLoad
++        {
++            static void Prefix() => Clear();
++        }
++
++        [HarmonyPatch(typeof(Game), nameof(Game.RPC_RegisterKill))]
++        static class RegisterKill
++        {
++            static void Postfix() => InvalidateOnKill();
++        }
++
++        [HarmonyPatch(typeof(CharacterDrop), nameof(CharacterDrop.GenerateDropList))]
++        static class LootRolled
++        {
++            static void Postfix(CharacterDrop __instance, Character ___m_character)
++            {
++                int multiplier = ___m_character == null ? 1 : Math.Max(1, (int)Math.Pow(2, ___m_character.GetLevel() - 1));
++                foreach (var drop in __instance.m_drops)
++                    if (drop.m_prefab != null)
++                        ObserveLocalRoll(drop.m_prefab.name, drop.m_chance * (drop.m_levelMultiplier ? multiplier : 1));
++            }
++        }
++
++        public static bool TryRemaining(string trophy, float chance, out int remaining)
++        {
++            remaining = 0;
++            if (chance <= 0 || chance > 0.3f || ZoneSystem.instance == null ||
++                ZoneSystem.instance.GetGlobalKey(GlobalKeys.NoPseudoDrops)) return false;
++            int value;
++            // Match GenerateDropList exactly: truncation, not rounding or nearest-hash guesses.
++            if (!observed.TryGetValue(Key(trophy, chance), out value)) return false;
++            remaining = Math.Max(1, value);
++            return true;
++        }
++    }
++
++    public static class KillTracker
++    {
++                const string Prefix = "Combifightet.TrophyPercent.kills.";
++        const string LegacyPrefix = "Swiftfingers.TrophyPercent.kills.";
++        static readonly ConditionalWeakTable<Character, object> countedDeaths = new ConditionalWeakTable<Character, object>();
++        public static int GetCount(string key)
++        {
++            int native = NativeCount(key);
++            int observed = 0;
++            string stored;
++            if (Player.m_localPlayer != null && Player.m_localPlayer.m_customData.TryGetValue(Prefix + key, out stored))
++                int.TryParse(stored, NumberStyles.Integer, CultureInfo.InvariantCulture, out observed);
++            int legacy = 0;
++            if (Player.m_localPlayer != null && Player.m_localPlayer.m_customData.TryGetValue(LegacyPrefix + key, out stored))
++                int.TryParse(stored, NumberStyles.Integer, CultureInfo.InvariantCulture, out legacy);
++            return Math.Max(native, Math.Max(observed, legacy));
++        }
++
++        static int NativeCount(string key)
++        {
++            if (Game.instance == null) return 0;
++            var stats = Game.instance.GetPlayerProfile()?.m_playerStats[0]?.m_enemyStats[0];
++            if (stats == null) return 0;
++            float value;
++            return stats.TryGetValue(key, out value) ? Math.Max(0, (int)value) : 0;
++        }
++
++        [HarmonyPatch(typeof(Character), nameof(Character.OnDeath))]
++        static class Death
++        {
++            // Prefix runs before vanilla may send RPC_RegisterKill, avoiding a double increment.
++            static void Prefix(Character __instance, HitData ___m_lastHit, ZNetView ___m_nview)
++            {
++                var player = Player.m_localPlayer;
++                if (player == null || __instance.IsPlayer() || !___m_nview || !___m_nview.IsOwner()) return;
++                var zdo = ___m_nview.GetZDO();
++                if (zdo == null) return;
++                bool participated = ___m_lastHit?.GetAttacker() == player ||
++                    zdo.GetBool(ZDOVars.s_attackers + player.GetPlayerName());
++                if (!participated || countedDeaths.TryGetValue(__instance, out _)) return;
++                countedDeaths.Add(__instance, new object());
++                string key = __instance.m_name;
++                player.m_customData[KillTracker.Prefix + key] = (GetCount(key) + 1).ToString(CultureInfo.InvariantCulture);
++            }
++        }
++    }
++
++}
+diff --git a/ValheimTrophyPercent/TrophyManager.cs b/ValheimTrophyPercent/TrophyManager.cs
+index 76e78148b03c159f4c03c56ab96433e6c15d3d46..d2835a6e4f36eb493a029780833b2f9e778212a3 100644
+--- a/ValheimTrophyPercent/TrophyManager.cs
++++ b/ValheimTrophyPercent/TrophyManager.cs
+@@ -8,210 +8,6 @@ using TMPro;
+ 
+ namespace ValheimTrophyPercent
+ {
+-    /// <summary>
+-    /// Reads Valheim's live trophy "pity" counter (CharacterDrop.s_pseudoCounter) via reflection.
+-    ///
+-    /// Since Valheim 1.0.20 that dictionary still exists and is still persisted by the game, but its
+-    /// key is no longer the prefab name: it is a hash of the prefab name plus (drop chance * 1000),
+-    /// with one entry per star tier. The old lookup only accepted string keys, so it never found it
+-    /// and the mod fell back to the "~" estimate.
+-    /// </summary>
+-    public static class PityTracker
+-    {
+-        private const string CounterFieldName = "s_pseudoCounter";
+-        private static readonly BindingFlags AllStatic =
+-            BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.FlattenHierarchy;
+-
+-        private static bool searched;
+-        private static FieldInfo dictField;
+-        private static bool readWarned;
+-        private static bool missLogged;
+-
+-        /// <summary>Valheim's string.GetStableHashCode(), re-implemented so we do not depend on it.</summary>
+-        public static int StableHash(string str)
+-        {
+-            unchecked
+-            {
+-                int num = 5381;
+-                int num2 = num;
+-                for (int i = 0; i < str.Length && str[i] != '\0'; i += 2)
+-                {
+-                    num = ((num << 5) + num) ^ str[i];
+-                    if (i == str.Length - 1 || str[i + 1] == '\0') break;
+-                    num2 = ((num2 << 5) + num2) ^ str[i + 1];
+-                }
+-                return num + num2 * 1566083941;
+-            }
+-        }
+-
+-        private static void Search()
+-        {
+-            searched = true;
+-            try
+-            {
+-                FieldInfo f = typeof(CharacterDrop).GetField(CounterFieldName, AllStatic);
+-
+-                if (f == null)
+-                {
+-                    // Renamed? Look for any static dictionary on CharacterDrop that looks like a counter.
+-                    foreach (FieldInfo c in typeof(CharacterDrop).GetFields(AllStatic))
+-                    {
+-                        ValheimMod.logger.LogInfo("[PityTracker] CharacterDrop static field: " + c.Name + " : " + c.FieldType);
+-                        string n = c.Name.ToLowerInvariant();
+-                        if (f == null && typeof(IDictionary).IsAssignableFrom(c.FieldType) &&
+-                            (n.Contains("pseudo") || n.Contains("pity") || n.Contains("counter")))
+-                            f = c;
+-                    }
+-                }
+-
+-                if (f != null && typeof(IDictionary).IsAssignableFrom(f.FieldType))
+-                {
+-                    dictField = f;
+-                    ValheimMod.logger.LogInfo("[PityTracker] using CharacterDrop." + f.Name + " : " + f.FieldType);
+-                }
+-                else
+-                {
+-                    ValheimMod.logger.LogWarning("[PityTracker] no pity counter found - falling back to kill-count estimates (shown with ~).");
+-                }
+-            }
+-            catch (Exception e)
+-            {
+-                ValheimMod.logger.LogError("[PityTracker] search failed: " + e);
+-                dictField = null;
+-            }
+-        }
+-
+-        public static bool TryGetRemaining(string trophyPrefab, float baseChance, out int remaining)
+-        {
+-            remaining = 0;
+-            if (!searched) Search();
+-            if (dictField == null) return false;
+-
+-            try
+-            {
+-                IDictionary dict = dictField.GetValue(null) as IDictionary;
+-                if (dict == null || dict.Count == 0) return false;
+-
+-                object value;
+-                if (!TryFindEntry(dict, trophyPrefab, baseChance, out value))
+-                {
+-                    LogMissOnce(dict, trophyPrefab);
+-                    return false;
+-                }
+-                return TryExtract(value, out remaining);
+-            }
+-            catch (Exception e)
+-            {
+-                if (!readWarned)
+-                {
+-                    readWarned = true;
+-                    ValheimMod.logger.LogWarning("[PityTracker] reading counter failed: " + e.Message);
+-                }
+-                return false;
+-            }
+-        }
+-
+-        private static bool TryFindEntry(IDictionary dict, string prefab, float baseChance, out object value)
+-        {
+-            value = null;
+-
+-            // Pre-1.0.20 layout: keyed by prefab name
+-            if (dict.Contains(prefab))
+-            {
+-                value = dict[prefab];
+-                return true;
+-            }
+-
+-            // 1.0.20+: key = stable hash of the prefab name + (chance * 1000). The 0-star counter
+-            // uses the trophy's base chance; starred kills use scaled chances (other offsets).
+-            int hash = StableHash(prefab);
+-            int baseOffset = Mathf.RoundToInt(baseChance * 1000f);
+-            int bestDiff = int.MaxValue;
+-            bool found = false;
+-
+-            foreach (DictionaryEntry entry in dict)
+-            {
+-                int key;
+-                if (!TryKeyAsInt(entry.Key, out key)) continue;
+-
+-                int offset = unchecked(key - hash);
+-                if (offset < 1 || offset > 1000) continue;
+-
+-                // +-1 tolerates float rounding of chance * 1000 (e.g. 149.99998 -> 149)
+-                int diff = Math.Abs(offset - baseOffset);
+-                if (diff <= 1 && diff < bestDiff)
+-                {
+-                    bestDiff = diff;
+-                    value = entry.Value;
+-                    found = true;
+-                }
+-            }
+-            return found;
+-        }
+-
+-        private static bool TryKeyAsInt(object key, out int result)
+-        {
+-            result = 0;
+-            if (key is int) { result = (int)key; return true; }
+-            if (key is long) { result = unchecked((int)(long)key); return true; }
+-            if (key is uint) { result = unchecked((int)(uint)key); return true; }
+-            if (key is ulong) { result = unchecked((int)(ulong)key); return true; }
+-            return false;
+-        }
+-
+-        // One-time diagnostics so a layout change can be reported with real data
+-        private static void LogMissOnce(IDictionary dict, string prefab)
+-        {
+-            if (missLogged) return;
+-            missLogged = true;
+-
+-            try
+-            {
+-                Type[] args = dict.GetType().GetGenericArguments();
+-                string types = args.Length == 2 ? args[0].Name + " -> " + args[1] : dict.GetType().ToString();
+-                ValheimMod.logger.LogInfo("[PityTracker] no counter entry for " + prefab + " (yet). Dictionary: " + types + ", " + dict.Count + " entries.");
+-
+-                int hash = StableHash(prefab);
+-                int shown = 0;
+-                foreach (DictionaryEntry entry in dict)
+-                {
+-                    if (shown++ >= 5) break;
+-                    int k;
+-                    string rel = TryKeyAsInt(entry.Key, out k) ? " (key - hash(" + prefab + ") = " + unchecked(k - hash) + ")" : "";
+-                    ValheimMod.logger.LogInfo("[PityTracker] sample entry: " + entry.Key + " => " + entry.Value + rel);
+-                }
+-            }
+-            catch (Exception e)
+-            {
+-                ValheimMod.logger.LogWarning("[PityTracker] diagnostics failed: " + e.Message);
+-            }
+-        }
+-
+-        // Old layout was Tuple<float,int> with Item2 = remaining kills. Also accept a plain int.
+-        private static bool TryExtract(object val, out int remaining)
+-        {
+-            remaining = 0;
+-            if (val == null) return false;
+-            if (val is int) { remaining = (int)val; return true; }
+-            if (val is long) { remaining = unchecked((int)(long)val); return true; }
+-            if (val is string) return int.TryParse((string)val, out remaining);
+-
+-            Type t = val.GetType();
+-            object item2 = null;
+-            FieldInfo fi = t.GetField("Item2");
+-            if (fi != null) item2 = fi.GetValue(val);
+-            else
+-            {
+-                PropertyInfo pi = t.GetProperty("Item2");
+-                if (pi != null) item2 = pi.GetValue(val, null);
+-            }
+-
+-            if (item2 is int) { remaining = (int)item2; return true; }
+-            if (item2 is long) { remaining = unchecked((int)(long)item2); return true; }
+-            return false;
+-        }
+-    }
+-
+     public static class TrophyManager
+     {
+         // Store our pinned trophy prefab names (e.g., "TrophyBoar")
+@@ -233,7 +29,7 @@ namespace ValheimTrophyPercent
+         public static Sprite Checkmark;
+         public static GameObject DefaultTooltipPrefab;
+ 
+-        private static bool killWarned;
++
+ 
+         // ------------------------------------------------------------------
+         // Classification (edit these lists freely). Names are lower-case,
+@@ -550,74 +346,33 @@ namespace ValheimTrophyPercent
+             }
+         }
+ 
+-        public static int GetKillCount(string enemyKey)
+-        {
+-            if (Game.instance == null) return 0;
+-            try
+-            {
+-                PlayerProfile profile = Game.instance.GetPlayerProfile();
++        public static int GetKillCount(string enemyKey) => KillTracker.GetCount(enemyKey);
+ 
+-                // Only check the master aggregate bucket to prevent double counting
+-                if (profile.m_playerStats[0].m_enemyStats[0] != null &&
+-                    profile.m_playerStats[0].m_enemyStats[0].TryGetValue(enemyKey, out float kCount))
+-                {
+-                    return (int)kCount;
+-                }
+-            }
+-            catch (Exception e)
+-            {
+-                if (!killWarned)
+-                {
+-                    killWarned = true;
+-                    ValheimMod.logger.LogWarning("Reading kill stats failed (API changed?): " + e.Message);
+-                }
+-            }
+-            return 0;
++        public static string HudText(string trophy, string name)
++        {
++            string key;
++            int kills = TrophyToEnemy.TryGetValue(trophy, out key) ? GetKillCount(key) : 0;
++            float chance;
++            TrophyDropChances.TryGetValue(trophy, out chance);
++            int remaining;
++            string summary = chance >= 1 ? "Guaranteed next kill" :
++                DropReader.TryRemaining(trophy, chance, out remaining) ? "Local: " + remaining + " left (0 stars)" :
++                (chance * 100).ToString("0.#") + "% base (no counter)";
++            return name + " · " + kills + " kills\n" + summary;
+         }
+ 
+-        /// <summary>
+-        /// Remaining kills until the next guaranteed drop. isPredicted == true means
+-        /// the value is an estimate (no live counter available).
+-        /// </summary>
+-        public static int GetRemainingKills(string trophyPrefab, out bool isPredicted)
++        public static string DropText(string trophyPrefab)
+         {
+-            int expected = 1;
+-            float dc;
+-            if (TrophyDropChances.TryGetValue(trophyPrefab, out dc) && dc > 0f)
+-            {
+-                expected = Mathf.Max(1, Mathf.RoundToInt(1f / dc));
+-            }
+-
+-            // Guaranteed drops (bosses, minibosses) have no pity counter: always exactly 1 kill
+-            if (TrophyDropChances.TryGetValue(trophyPrefab, out dc) && dc >= 0.999f)
+-            {
+-                isPredicted = false;
+-                return 1;
+-            }
+-
+-            int live;
+-            if (PityTracker.TryGetRemaining(trophyPrefab, dc, out live))
+-            {
+-                isPredicted = false;
+-                if (live > 0) return live;
+-
+-                // counter went to/below zero (drop didn't register locally): wrap around
+-                isPredicted = true;
+-                int wrapped = expected + (live % expected);
+-                return wrapped <= 0 ? expected : wrapped;
+-            }
+-
+-            isPredicted = true;
+-            string enemyKey;
+-            if (TrophyToEnemy.TryGetValue(trophyPrefab, out enemyKey))
+-            {
+-                int totalKills = GetKillCount(enemyKey);
+-                int remaining = expected - (totalKills % expected);
+-                return remaining <= 0 ? expected : remaining;
+-            }
+-            return expected;
++            float chance;
++            TrophyDropChances.TryGetValue(trophyPrefab, out chance);
++            int remaining;
++            string text;
++            if (chance >= 1) text = "Guaranteed next kill";
++            else if (DropReader.TryRemaining(trophyPrefab, chance, out remaining)) text = remaining + " kills left (local loot owner, 0 stars)\nOnly valid when this client rolls the loot.";
++            else text = (chance * 100).ToString("0.#") + "% base chance (loot-owner counter unavailable)\nRemote loot counters are not synchronized by Valheim.";
++            string key;
++            return text + (TrophyToEnemy.TryGetValue(trophyPrefab, out key) ? " | " + GetKillCount(key) + " kills" : "");
+         }
+-
+         public static int GetTotalTrophies()
+         {
+             if (TotalTrophiesInGame != -1) return TotalTrophiesInGame;
+@@ -655,4 +410,4 @@ namespace ValheimTrophyPercent
+             return missing;
+         }
+     }
+-}
+\ No newline at end of file
++}
+diff --git a/ValheimTrophyPercent/TrophyPatch.cs b/ValheimTrophyPercent/TrophyPatch.cs
+index b2d26996663e4ff61d2bef12e157856810c34e84..f35375e47838cd9abd214515431ffdb74dbb6607 100644
+--- a/ValheimTrophyPercent/TrophyPatch.cs
++++ b/ValheimTrophyPercent/TrophyPatch.cs
+@@ -72,7 +72,7 @@ namespace ValheimTrophyPercent
+             if (titleText != null)
+             {
+                 titleText.overflowMode = TextOverflowModes.Overflow;
+-                titleText.enableWordWrapping = false;
++                titleText.textWrappingMode = TextWrappingModes.NoWrap;
+ 
+                 string baseText = localizedTitle;
+                 if (titleText.text.StartsWith(localizedTitle.ToUpper()))
+@@ -419,8 +419,6 @@ namespace ValheimTrophyPercent
+             GameObject host = frame != null ? frame.gameObject : element;
+             if (host.GetComponent<UITooltip>() != null) return;
+ 
+-            bool predicted;
+-            int remaining = TrophyManager.GetRemainingKills(prefabName, out predicted);
+ 
+             Graphic hit = host.GetComponent<Graphic>();
+             if (hit == null)
+@@ -435,7 +433,7 @@ namespace ValheimTrophyPercent
+ 
+             UITooltip tip = host.AddComponent<UITooltip>();
+             tip.m_topic = locName;
+-            tip.m_text = $"Next trophy in {(predicted ? "~" : "")}{remaining} {(remaining == 1 ? "kill" : "kills")}";
++            tip.m_text = TrophyManager.DropText(prefabName);
+ 
+             GameObject tooltipPrefab = TrophyManager.GetTooltipPrefab();
+             if (tooltipPrefab != null) tip.m_tooltipPrefab = tooltipPrefab;
+diff --git a/ValheimTrophyPercent/ValheimMod.cs b/ValheimTrophyPercent/ValheimMod.cs
+index c789044d5310d4d3b8ed8c87660c2fa8d6297b43..3cc14be583927a60c97ce920ca32d33199357885 100644
+--- a/ValheimTrophyPercent/ValheimMod.cs
++++ b/ValheimTrophyPercent/ValheimMod.cs
+@@ -1,4 +1,5 @@
+ using System;
++using UnityEngine;
+ using System.IO;
+ using System.Reflection;
+ using System.Threading;
+@@ -28,6 +29,9 @@ namespace ValheimTrophyPercent
+         public static ValheimMod Instance;
+         public ConfigEntry<string> PinnedTrophiesConfig;
+         public ConfigEntry<bool> ShowUndiscoveredNamesConfig;
++        public ConfigEntry<bool> FollowStatusEffects;
++        public ConfigEntry<float> EffectGap;
++        public ConfigEntry<Vector2> HudPosition;
+ 
+         // True while the mod itself writes the config, so our own saves don't trigger a UI rebuild
+         private static bool suppressConfigEvents;
+@@ -40,6 +44,9 @@ namespace ValheimTrophyPercent
+         public void Awake()
+         {
+             Instance = this;
++            FollowStatusEffects = Config.Bind("HUD", "FollowMinimalStatusEffects", true, "Follow the live status list when MinimalStatusEffects is installed.");
++            EffectGap = Config.Bind("HUD", "EffectGap", 10f, "Gap below status effects in canvas units.");
++            HudPosition = Config.Bind("HUD", "Position", new Vector2(-30, -260), "Top-right offset used without MinimalStatusEffects.");
+             logger.LogInfo("Trophy Percent Mod is loading...");
+ 
+             // Bind our config file to store a string of pinned trophies
+diff --git a/ValheimTrophyPercent/ValheimTrophyPercent.csproj b/ValheimTrophyPercent/ValheimTrophyPercent.csproj
+index eb9bc4c0b0ff8c9f9705acbfe2b601570d2bda2c..5d2435fba259015a1ddd93e4b3ddbac03d91f0b4 100644
+--- a/ValheimTrophyPercent/ValheimTrophyPercent.csproj
++++ b/ValheimTrophyPercent/ValheimTrophyPercent.csproj
+@@ -1,49 +1,57 @@
+-﻿<?xml version="1.0" encoding="utf-8"?>
++<?xml version="1.0" encoding="utf-8"?>
+ <Project Sdk="Microsoft.NET.Sdk">
+ 
+   <PropertyGroup>
+-    <TargetFramework>net4.8</TargetFramework>
++    <TargetFramework>net48</TargetFramework>
+     <AssemblyName>TrophyPercent</AssemblyName>
+-    <Description>Never again be uncertain when you will get the next trophy. \n\nThis mod allows you to see how many more enemies you need to kill to get the next trophy dropped.</Description>
++    <Description>Trophy collection, recorded kills and drop information with an optional pinned HUD.</Description>
+     <Version>1.4.0</Version>
+     <Copyright>Combifightet</Copyright>
+     <Authors>Combifightet</Authors>
++    <LangVersion>latest</LangVersion>
++    <!-- Prefer explicitly selected game libraries over the older bundled copies. -->
++    <AssemblySearchPaths>{HintPathFromItem};{TargetFrameworkDirectory};{RawFileName}</AssemblySearchPaths>
++    <GameManaged Condition="'$(GameManaged)' == ''">$(MSBuildThisFileDirectory)libs</GameManaged>
++    <BepInExCore Condition="'$(BepInExCore)' == ''">$(MSBuildThisFileDirectory)libs</BepInExCore>
+   </PropertyGroup>
+ 
+-  <!-- including valheim specific libs -->
++  <ItemGroup>
++    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
++  </ItemGroup>
++  <!-- Local reference libraries are not redistributed by the build. -->
+   <ItemGroup>
+     <Reference Include="0Harmony">
+-      <HintPath>..\libs\0Harmony.dll</HintPath>
++      <HintPath>$(BepInExCore)/0Harmony.dll</HintPath><Private>false</Private>
+     </Reference>
+     <Reference Include="assembly_valheim">
+-      <HintPath>..\libs\assembly_valheim.dll</HintPath>
++      <HintPath>$(GameManaged)/assembly_valheim.dll</HintPath><Private>false</Private>
+     </Reference>
+     <Reference Include="assembly_guiutils">
+-      <HintPath>..\libs\assembly_guiutils.dll</HintPath>
++      <HintPath>$(GameManaged)/assembly_guiutils.dll</HintPath><Private>false</Private>
+     </Reference>
+     <Reference Include="assembly_utils">
+-      <HintPath>..\libs\assembly_utils.dll</HintPath>
++      <HintPath>$(GameManaged)/assembly_utils.dll</HintPath><Private>false</Private>
+     </Reference>
+     <Reference Include="BepInEx">
+-      <HintPath>..\libs\BepInEx.dll</HintPath>
++      <HintPath>$(BepInExCore)/BepInEx.dll</HintPath><Private>false</Private>
+     </Reference>
+     <Reference Include="Unity.TextMeshPro">
+-      <HintPath>..\libs\Unity.TextMeshPro.dll</HintPath>
++      <HintPath>$(GameManaged)/Unity.TextMeshPro.dll</HintPath><Private>false</Private>
+     </Reference>
+     <Reference Include="UnityEngine.CoreModule">
+-      <HintPath>..\libs\UnityEngine.CoreModule.dll</HintPath>
++      <HintPath>$(GameManaged)/UnityEngine.CoreModule.dll</HintPath><Private>false</Private>
+     </Reference>
+     <Reference Include="UnityEngine">
+-      <HintPath>..\libs\UnityEngine.dll</HintPath>
++      <HintPath>$(GameManaged)/UnityEngine.dll</HintPath><Private>false</Private>
+     </Reference>
+     <Reference Include="UnityEngine.TextRenderingModule">
+-      <HintPath>..\libs\UnityEngine.TextRenderingModule.dll</HintPath>
++      <HintPath>$(GameManaged)/UnityEngine.TextRenderingModule.dll</HintPath><Private>false</Private>
+     </Reference>
+     <Reference Include="UnityEngine.UI">
+-      <HintPath>..\libs\UnityEngine.UI.dll</HintPath>
++      <HintPath>$(GameManaged)/UnityEngine.UI.dll</HintPath><Private>false</Private>
+     </Reference>
+     <Reference Include="UnityEngine.UIModule">
+-      <HintPath>..\libs\UnityEngine.UIModule.dll</HintPath>
++      <HintPath>$(GameManaged)/UnityEngine.UIModule.dll</HintPath><Private>false</Private>
+     </Reference>
+   </ItemGroup>
+ 
+@@ -51,4 +59,4 @@
+     <None Include="README.md" />
+   </ItemGroup>
+ 
+-</Project>
+\ No newline at end of file
++</Project>
+diff --git a/ValheimTrophyPercent/manifest.json b/ValheimTrophyPercent/manifest.json
+index c9d7fd0ce4990611e3bea37fdd6223f40e6b0a42..8abc39d45e66a46cf00edfc2a49b18bfcf97d3c5 100644
+--- a/ValheimTrophyPercent/manifest.json
++++ b/ValheimTrophyPercent/manifest.json
+@@ -2,7 +2,7 @@
+ 	"name": "TrophyPercent",
+ 	"version_number": "1.4.0",
+ 	"website_url": "https://github.com/Combifightet/ValheimTrophyPercent",
+-	"description": "Never again be uncertain when you will get the next trophy. \n\nThis mod allows you to see how many more enemies you need to kill to get the next trophy dropped.",
++	"description": "Trophy collection, recorded kills and drop information with an optional pinned HUD.",
+ 	"dependencies": [
+ 	]
+ }
+diff --git a/docs/DEVELOPMENT.md b/docs/DEVELOPMENT.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..79b6dc032941beceb5b57c7b9c160b4d07ccb924
+--- /dev/null
++++ b/docs/DEVELOPMENT.md
+@@ -0,0 +1,29 @@
++# Building and checking TrophyPercent
++
++Use a .NET 8 SDK. The plugin remains a .NET Framework 4.8 assembly; the regression runner uses .NET 8 and API doubles, and does not launch Unity.
++
++```powershell
++dotnet run --project tests/Tracking.Checks.csproj -c Release
++dotnet build ValheimTrophyPercent/ValheimTrophyPercent.csproj -c Release `
++  -p:GameManaged="$env:VALHEIM_MANAGED" -p:BepInExCore="$env:BEPINEX_CORE"
++```
++
++Set `VALHEIM_MANAGED` to the installed game's `valheim_Data/Managed` directory and `BEPINEX_CORE` to the profile's `BepInEx/core` directory. Without overrides, references come from `ValheimTrophyPercent/libs`; those copies must match the current game. The older bundled game DLL uses an obsolete drop-counter layout, so update those references or supply the paths above. Explicit paths take precedence over stale DLLs in the repository. Reference DLLs are not copied into the output.
++
++The tests compile the production tracking code with lightweight game API doubles. They cover fallback kills, native updates without double counting, ownership and assists, per-character persistence, exact hash keys and star tiers, remote-kill invalidation, locally observed loot, character loads and legacy fallback data migration. They do not establish in-game graphics or network correctness.
++
++## Gameplay validation still required
++
++- Kill an unstarred creature locally: verify one kill increment and, after loot is rolled, a local countdown. Repeat with a starred creature and ensure tiers stay separate.
++- Let another client own the loot: kills should advance, but an earlier local countdown must become unavailable rather than freeze or simulate a decrement.
++- Change characters/worlds: previous session counter readings must not carry over. The mod must not change vanilla drop counters or achievement statistics.
++- With MinimalStatusEffects present, add/remove effects and change its spacing/position. Trophy icons should stay aligned below the visible column. Test zero effects, nomap and changed UI scale.
++- With MinimalStatusEffects absent, check the configurable standalone position. Check long localized names and multiple pinned rows.
++
++## Counter limitations
++
++Valheim saves pseudo-drop counters on the client generating loot; it does not synchronize one authoritative counter to every participant. Loaded counters are not evidence that a future multiplayer kill will use them. A credited kill conservatively clears prior observations; a local `GenerateDropList` then establishes the newly observed value. An unrelated kill can therefore hide a previously displayed counter. The `Local` label is deliberate: it is conditional on the same client rolling loot. Remote-owner counter synchronization would be a separate protocol requiring cooperating peers.
++
++Fallback kill totals use a namespaced entry in the player's existing custom data. They supplement, without modifying, vanilla stats. Duplicate-death protection is in memory, not in the world ZDO. The earlier standalone build's fallback keys remain readable for migration.
++
++MinimalStatusEffects is discovered at runtime by plugin GUID. There is no reference to its assembly and it is not a manifest dependency. Layout reads vanilla HUD transforms in LateUpdate so patch ordering between mods is not required.
+diff --git a/tests/Program.cs b/tests/Program.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..9b1bc5ce7b82b244e1ec49b9b48e08f1aa232a18
+--- /dev/null
++++ b/tests/Program.cs
+@@ -0,0 +1,84 @@
++using System;
++using System.Reflection;
++using ValheimTrophyPercent;
++int checks = 0;
++void Check(bool ok, string message) { if (!ok) throw new Exception(message); checks++; }
++var death = typeof(KillTracker).GetNestedType("Death", BindingFlags.NonPublic).GetMethod("Prefix", BindingFlags.Static | BindingFlags.NonPublic);
++void Kill(Character c, ZNetView v, Character attacker) => death.Invoke(null, new object[] { c, new HitData { Attacker = attacker }, v });
++var player = Player.m_localPlayer = new Player();
++var mob = new Character();
++string key = mob.m_name;
++var view = new ZNetView();
++Kill(mob, view, player);
++Check(KillTracker.GetCount(key) == 1, "Kill must register even with no vanilla stats");
++Kill(mob, view, player);
++Check(KillTracker.GetCount(key) == 1, "Repeated death must not count twice");
++Game.instance.Profile.m_playerStats[0].m_enemyStats[0][key] = 1;
++Check(KillTracker.GetCount(key) == 1, "Vanilla RPC after fallback must not double count");
++Kill(new Character(), new ZNetView(), player);
++Check(KillTracker.GetCount(key) == 2, "Next kill must advance");
++Game.instance.Profile.m_playerStats[0].m_enemyStats[0][key] = 2;
++Kill(new Character(), new ZNetView { Owner = false }, player);
++Check(KillTracker.GetCount(key) == 2, "Non-owner death must not duplicate owner event");
++Kill(new Character(), new ZNetView(), new Character());
++Check(KillTracker.GetCount(key) == 2, "Other player's kill must not count");
++var assist = new ZNetView(); assist.Data.Set(ZDOVars.s_attackers + player.GetPlayerName(), true);
++Kill(new Character(), assist, new Character());
++Check(KillTracker.GetCount(key) == 3, "Local participation must count with another last hitter");
++var saved = player.m_customData;
++Player.m_localPlayer = new Player();
++Check(KillTracker.GetCount(key) == 2, "Fallback must not leak to another character");
++Player.m_localPlayer.m_customData = saved;
++Check(KillTracker.GetCount(key) == 3, "Saved character fallback must survive reload");
++string trophy = "TrophyCultist";
++int hash = trophy.GetStableHashCode();
++Check(!DropReader.TryRemaining(trophy, .1f, out _), "Absent counter must stay unknown");
++CharacterDrop.s_pseudoCounter[unchecked(hash + 100)] = 7;
++Check(!DropReader.TryRemaining(trophy, .1f, out _), "Saved counter must not be trusted before a local loot roll");
++DropReader.ObserveLocalRoll(trophy, .1f);
++Check(DropReader.TryRemaining(trophy, .1f, out int left) && left == 7, "Read exact current game key");
++CharacterDrop.s_pseudoCounter[unchecked(hash + 100)] = 6;
++DropReader.ObserveLocalRoll(trophy, .1f);
++Check(DropReader.TryRemaining(trophy, .1f, out left) && left == 6, "Counter must advance live");
++CharacterDrop.s_pseudoCounter[unchecked(hash + 200)] = 2;
++Check(DropReader.TryRemaining(trophy, .1f, out left) && left == 6, "Star tiers must remain separate");
++CharacterDrop.s_pseudoCounter[unchecked(hash + 100)] = 0;
++DropReader.ObserveLocalRoll(trophy, .1f);
++Check(DropReader.TryRemaining(trophy, .1f, out left) && left == 1, "Zero means next kill, not estimate reset");
++Check(!DropReader.TryRemaining(trophy, .5f, out _), "Flat random drops must not expose pity counters");
++ZoneSystem.instance.Disabled = true;
++Check(!DropReader.TryRemaining(trophy, .1f, out _), "NoPseudoDrops must be respected");
++ZoneSystem.instance.Disabled = false;
++CharacterDrop.s_pseudoCounter[unchecked(hash + (int)(.14999f * 1000))] = 11;
++DropReader.ObserveLocalRoll(trophy, .14999f);
++Check(DropReader.TryRemaining(trophy, .14999f, out left) && left == 11, "Game truncates chance hash rather than rounding");
++var register = typeof(DropReader).GetNestedType("RegisterKill", BindingFlags.NonPublic).GetMethod("Postfix", BindingFlags.Static | BindingFlags.NonPublic);
++register.Invoke(null, Array.Empty<object>());
++Check(!DropReader.TryRemaining(trophy, .14999f, out _), "Remote credited kill must invalidate the frozen saved counter");
++Check(CharacterDrop.s_pseudoCounter[unchecked(hash + (int)(.14999f * 1000))] == 11, "Display invalidation must never modify game counters");
++var rolled = typeof(DropReader).GetNestedType("LootRolled", BindingFlags.NonPublic).GetMethod("Postfix", BindingFlags.Static | BindingFlags.NonPublic);
++var drops = new CharacterDrop(); drops.m_drops.Add(new Drop { m_prefab = new Prefab { name = trophy }, m_chance = .1f, m_levelMultiplier = true });
++CharacterDrop.s_pseudoCounter[unchecked(hash + 200)] = 4;
++rolled.Invoke(null, new object[] { drops, new Character { Level = 2 } });
++Check(!DropReader.TryRemaining(trophy, .1f, out _), "Starred rolls must not invent a base-tier counter");
++Check(DropReader.TryRemaining(trophy, .2f, out left) && left == 4, "Loot postfix must capture the actual star-scaled counter");
++register.Invoke(null, Array.Empty<object>());
++Check(!DropReader.TryRemaining(trophy, .2f, out _), "Remote kill must clear all old tiers");
++CharacterDrop.s_pseudoCounter[unchecked(hash + 100)] = 30;
++rolled.Invoke(null, new object[] { drops, new Character() });
++Check(DropReader.TryRemaining(trophy, .1f, out left) && left == 30, "Local roll after credited kill must re-establish counter");
++register.Invoke(null, Array.Empty<object>());
++CharacterDrop.s_pseudoCounter[unchecked(hash + 100)] = 29;
++rolled.Invoke(null, new object[] { drops, new Character() });
++Check(DropReader.TryRemaining(trophy, .1f, out left) && left == 29, "Subsequent local kill must advance counter");
++var load = typeof(DropReader).GetNestedType("PlayerLoad", BindingFlags.NonPublic).GetMethod("Prefix", BindingFlags.Static | BindingFlags.NonPublic);
++load.Invoke(null, Array.Empty<object>());
++Check(!DropReader.TryRemaining(trophy, .1f, out _), "Player/world load must discard prior session trust");
++Check(!view.Data.GetBool("Swiftfingers.TrophyPercent.counted"), "Duplicate protection must not write to world network data");
++Player.m_localPlayer = new Player();
++Player.m_localPlayer.m_customData["Swiftfingers.TrophyPercent.kills." + key] = "10";
++Check(KillTracker.GetCount(key) == 10, "Existing standalone fallback saves must remain readable");
++Kill(new Character(), new ZNetView(), Player.m_localPlayer);
++Check(Player.m_localPlayer.m_customData["Combifightet.TrophyPercent.kills." + key] == "11", "New saves must use upstream's plugin namespace");
++Check(Game.instance.Profile.m_playerStats[0].m_enemyStats[0][key] == 2, "Fallback must not modify vanilla achievement statistics");
++Console.WriteLine($"Passed {checks} tracking regression checks.");
+diff --git a/tests/Stubs.cs b/tests/Stubs.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..fd7a6c5e202df13f9d76d36e21fcbafbe4925e40
+--- /dev/null
++++ b/tests/Stubs.cs
+@@ -0,0 +1,26 @@
++using System;
++using System.Collections.Generic;
++namespace UnityEngine { }
++namespace BepInEx.Bootstrap { }
++namespace HarmonyLib { public class HarmonyPatch : Attribute { public HarmonyPatch(Type t, string method) {} } }
++public enum GlobalKeys { NoPseudoDrops }
++public class ZoneSystem { public static ZoneSystem instance = new(); public bool Disabled; public bool GetGlobalKey(GlobalKeys key) => Disabled; }
++public static class HashExtensions
++{
++    public static int GetStableHashCode(this string str)
++    {
++        unchecked { int a = 5381, b = a; for (int i = 0; i < str.Length; i += 2) { a = ((a << 5) + a) ^ str[i]; if (i == str.Length - 1) break; b = ((b << 5) + b) ^ str[i + 1]; } return a + b * 1566083941; }
++    }
++}
++public class Prefab { public string name; }
++public class Drop { public Prefab m_prefab; public float m_chance; public bool m_levelMultiplier; }
++public class CharacterDrop { public static Dictionary<int,int> s_pseudoCounter = new(); public List<Drop> m_drops = new(); public void GenerateDropList() {} }
++public class Stats { public Dictionary<string,float>[] m_enemyStats = { new() }; }
++public class Profile { public Stats[] m_playerStats = { new() }; }
++public class Game { public static Game instance = new(); public Profile Profile = new(); public Profile GetPlayerProfile() => Profile; public void RPC_RegisterKill() {} }
++public class Player : Character { public static Player m_localPlayer; public Dictionary<string,string> m_customData = new(); public string GetPlayerName() => "TestPlayer"; public void Load() {} }
++public class HitData { public Character Attacker; public Character GetAttacker() => Attacker; }
++public class Character { public string m_name = "$enemy_cultist"; public int Level = 1; public int GetLevel() => Level; public bool IsPlayer() => this is Player; public void OnDeath() {} }
++public class ZNetView { public bool Owner = true; public ZDO Data = new(); public bool IsOwner() => Owner; public ZDO GetZDO() => Data; public static implicit operator bool(ZNetView v) => v != null; public static bool operator !(ZNetView v) => v == null; }
++public class ZDO { readonly Dictionary<string,bool> values = new(); public bool GetBool(string key) => values.TryGetValue(key,out var value) && value; public void Set(string key,bool value) => values[key] = value; }
++public static class ZDOVars { public static int s_attackers = 123; }
+diff --git a/tests/Tracking.Checks.csproj b/tests/Tracking.Checks.csproj
+new file mode 100644
+index 0000000000000000000000000000000000000000..d6276efacbae7e8d5c6eba1235b550cafb452dd3
+--- /dev/null
++++ b/tests/Tracking.Checks.csproj
+@@ -0,0 +1,4 @@
++<Project Sdk="Microsoft.NET.Sdk">
++  <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0</TargetFramework><EnableDefaultCompileItems>false</EnableDefaultCompileItems></PropertyGroup>
++  <ItemGroup><Compile Include="Program.cs;Stubs.cs;../ValheimTrophyPercent/Tracking.cs" /></ItemGroup>
++</Project>
