@@ -36,10 +36,10 @@ namespace ValheimTrophyPercent
 
                 // Offset down by 260 pixels (below the minimap's default footprint) and 30 pixels left
                 Container.anchoredPosition = new Vector2(-30, -260);
-                Container.sizeDelta = new Vector2(480, 0); // Allow it to shrink
+                Container.sizeDelta = new Vector2(220, 0); // Allow it to shrink
 
                 VerticalLayoutGroup layout = PinnedPanel.AddComponent<VerticalLayoutGroup>();
-                layout.childAlignment = TextAnchor.UpperRight;
+                layout.childAlignment = TextAnchor.UpperLeft;
                 layout.spacing = 2f;
                 // Stop the layout from spreading elements across the screen
                 layout.childControlHeight = true;
@@ -127,12 +127,12 @@ namespace ValheimTrophyPercent
             row.transform.SetParent(PinnedPanel.transform, false);
 
             LayoutElement layoutElement = row.AddComponent<LayoutElement>();
-            layoutElement.minHeight = 30f;
-            layoutElement.minWidth = 480f;
+            layoutElement.minHeight = 56f;
+            layoutElement.minWidth = 220f;
 
             HorizontalLayoutGroup rowLayout = row.AddComponent<HorizontalLayoutGroup>();
-            rowLayout.spacing = 10f;
-            rowLayout.childAlignment = TextAnchor.MiddleRight;
+            rowLayout.spacing = 8f;
+            rowLayout.childAlignment = TextAnchor.MiddleLeft;
 
             // disable forced expansion to prevent the icon from stretching vertically
             rowLayout.childControlWidth = false;
@@ -140,28 +140,31 @@ namespace ValheimTrophyPercent
             rowLayout.childForceExpandWidth = false;
             rowLayout.childForceExpandHeight = false;
 
-            string displayText = $"{localizedName}: {TrophyManager.DropText(trophyPrefab)}";
+            string displayText = TrophyManager.HudText(trophyPrefab, localizedName);
 
             GameObject textObj = UnityEngine.Object.Instantiate(Hud.instance.m_hoverName.gameObject, row.transform);
             textObj.name = "Text";
 
             TMP_Text text = textObj.GetComponent<TMP_Text>();
             text.text = displayText;
-            text.fontSize = 18;
+            text.fontSize = 16;
             text.color = Color.white;
-            text.alignment = TextAlignmentOptions.Right;
+            text.alignment = TextAlignmentOptions.Left;
+            text.textWrappingMode = TextWrappingModes.Normal;
+            text.overflowMode = TextOverflowModes.Ellipsis;
             text.raycastTarget = false; // Disable Raycasts on text
-            text.GetComponent<RectTransform>().sizeDelta = new Vector2(440, 30);
+            text.GetComponent<RectTransform>().sizeDelta = new Vector2(180, 56);
             textObj.SetActive(true);
 
             // Add Icon
             GameObject iconObj = new GameObject("Icon");
             iconObj.transform.SetParent(row.transform, false);
+            iconObj.transform.SetAsFirstSibling();
             Image img = iconObj.AddComponent<Image>();
             img.sprite = icon;
             img.preserveAspect = true;
             img.raycastTarget = false; // Disable Raycasts on image
-            iconObj.GetComponent<RectTransform>().sizeDelta = new Vector2(25, 25);
+            iconObj.GetComponent<RectTransform>().sizeDelta = new Vector2(32, 32);
         }
     }
 }

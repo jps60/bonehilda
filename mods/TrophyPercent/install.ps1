@@ -25,10 +25,11 @@ if (Test-Path -LiteralPath $cfg) { Copy-Item -LiteralPath $cfg -Destination $bac
 $package = Get-ChildItem "$root/dist" -Directory -Filter 'trophypercent-*' | Sort-Object LastWriteTime -Descending | Select-Object -First 1
 if (-not $package) { throw 'Run build.ps1 first.' }
 $source = Join-Path $package.FullName 'BepInEx/plugins/TrophyPercent/TrophyPercent.dll'
-if ([Reflection.AssemblyName]::GetAssemblyName($source).Version.ToString(3) -ne '1.6.0') { throw 'Wrong build version.' }
+if ([Reflection.AssemblyName]::GetAssemblyName($source).Version.ToString(3) -ne '1.6.1') { throw 'Wrong build version.' }
 $updated = [regex]::Replace($entry.Value, '(?m)^  authorName:[^\r\n]*', '  authorName: Swiftfingers')
 $updated = [regex]::Replace($updated, '(?ms)^  description:.*?(?=^  gameVersion:)', "  description: Standalone trophy kill tracking with optional dynamic MinimalStatusEffects placement.`r`n")
 $updated = [regex]::Replace($updated, '(?m)^    minor: \d+', '    minor: 6')
+$updated = [regex]::Replace($updated, '(?m)^    patch: \d+', '    patch: 1')
 $updatedYaml = $yaml.Substring(0,$entry.Index) + $updated + $yaml.Substring($entry.Index + $entry.Length)
 if ([IO.File]::ReadAllText($yamlPath) -ne $yaml) { throw 'Profile changed during installation.' }
 Copy-Item -LiteralPath $source -Destination "$target.update"
@@ -41,4 +42,4 @@ foreach ($file in @('manifest.json','README.md','CHANGELOG.md','icon.png')) {
 }
 [IO.File]::WriteAllText($yamlPath,$updatedYaml,(New-Object Text.UTF8Encoding($false)))
 if ((Get-FileHash -LiteralPath $target).Hash -ne (Get-FileHash -LiteralPath $source).Hash) { throw 'Installed DLL checksum mismatch.' }
-Write-Output "Installed TrophyPercent 1.6.0 in $profile. Original backed up to $backup. Restart Valheim to load it."
+Write-Output "Installed TrophyPercent 1.6.1 in $profile. Original backed up to $backup. Restart Valheim to load it."

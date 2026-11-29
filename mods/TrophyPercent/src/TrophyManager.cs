@@ -348,6 +348,19 @@ namespace ValheimTrophyPercent
 
         public static int GetKillCount(string enemyKey) => KillTracker.GetCount(enemyKey);
 
+        public static string HudText(string trophy, string name)
+        {
+            string key;
+            int kills = TrophyToEnemy.TryGetValue(trophy, out key) ? GetKillCount(key) : 0;
+            float chance;
+            TrophyDropChances.TryGetValue(trophy, out chance);
+            int remaining;
+            string summary = chance >= 1 ? "Guaranteed next kill" :
+                DropReader.TryRemaining(trophy, chance, out remaining) ? remaining + " left (0 stars)" :
+                (chance * 100).ToString("0.#") + "% base (no counter)";
+            return name + " · " + kills + " kills\n" + summary;
+        }
+
         public static string DropText(string trophyPrefab)
         {
             float chance;

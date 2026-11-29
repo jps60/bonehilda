@@ -1,4 +1,4 @@
-param([string]$Version = '1.6.0')
+param([string]$Version = '1.6.1')
 $ErrorActionPreference = 'Stop'
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
 Push-Location $root
