@@ -1,0 +1,18 @@
+Vehicle map pins, second set
+
+Eight separate designs: raft, karve, longship, drakkar, harpoon-longboat,
+cart, battering-ram, and catapult.
+
+Created with the built-in image_gen tool. Exact generation prompts are in
+prompts.json. Original Valheim-inspired artwork, not extracted game art.
+Bold silhouettes, pale interiors and charcoal outlines reduce detail for
+small map pins. The harpoon boat emphasizes its launcher; the longship has
+a long shallow hull; the drakkar has a heavy hull and angular dragon prow.
+
+originals/ preserves generated PNGs. 24px/, 32px/, 64px/, and 128px/ contain
+alpha-preserving exports. Reviewed all eight at 32px. Actual readability
+still needs verification against the game's map and configured tint.
+
+Neutral artwork is intended for per-type hex tinting. Color configuration
+and plugin integration are separate work and are not included in this ZIP.
+No installed game or mod files were changed.

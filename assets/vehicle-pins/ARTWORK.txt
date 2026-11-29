@@ -1,0 +1,26 @@
+Vehicle map pin artwork
+Generated with the built-in image_gen tool, 2026-11-27.
+These are original Valheim-inspired designs, not extracted game artwork.
+
+Shared prompt: Single transparent PNG minimap pin for Valheim. Rustic,
+painterly, low-poly inventory artwork. Centered three-quarter side view,
+readable silhouette at small sizes, chunky simplified hand-painted forms,
+faceted wood, white highlights and neutral gray shadows for runtime tint.
+Thin charcoal edge. Transparent padding. No scenery, water, lettering or UI.
+
+Subjects: raft (tied logs and ragged sail); karve (compact curved hull);
+longship (long clinker hull, square sail and shields); drakkar (heavy plated
+warship, imposing square sail and dragon prow); cart (open box, two wheels
+and pulling shafts); battering ram (suspended reinforced log in wheeled
+timber frame); catapult (wheeled timber chassis and throwing arm with cup).
+
+Integration design, not yet implemented:
+- Optional custom icons; keep original icons when disabled.
+- One PNG path and color override per vehicle type.
+- Global default color #FFFFFF; blank per-type color inherits it.
+- Accept #RRGGBB and #RRGGBBAA; invalid values fall back with a log warning.
+- Keep tracker pins out of cartography table exports.
+- Add drakkar, battering ram and catapult detection to the existing tracker.
+
+These files are artwork deliverables only. They are not installed or loaded
+by Bonehilda or the original DudeWheresMyBoat plugin.
