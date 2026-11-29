@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>TrophyPercent</AssemblyName>
+    <Version>1.6.0</Version>
+    <Authors>Swiftfingers</Authors>
+    <GameManaged Condition="'$(GameManaged)' == ''">G:/SteamLibrary/steamapps/common/Valheim/valheim_Data/Managed</GameManaged>
+    <BepInExCore Condition="'$(BepInExCore)' == ''">$(APPDATA)/r2modmanPlus-local/Valheim/profiles/Default/BepInEx/core</BepInExCore>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Remove="tests/**/*.cs" />
+    <Reference Include="$(GameManaged)/assembly_valheim.dll;$(GameManaged)/assembly_utils.dll;$(GameManaged)/assembly_guiutils.dll;$(GameManaged)/UnityEngine.dll;$(GameManaged)/UnityEngine.CoreModule.dll;$(GameManaged)/UnityEngine.UI.dll;$(GameManaged)/UnityEngine.UIModule.dll;$(GameManaged)/UnityEngine.TextRenderingModule.dll;$(GameManaged)/Unity.TextMeshPro.dll;$(BepInExCore)/BepInEx.dll;$(BepInExCore)/0Harmony.dll">
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+</Project>

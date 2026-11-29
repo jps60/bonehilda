@@ -41,6 +41,15 @@ void Field(string type, string name, string expectedType)
 }
 // Private members bypass normal CLR reference resolution. Pin the signatures
 // used by supply, save recovery, sound, and seating adapters explicitly.
+if (plugin.Name.Name == "TrophyPercent")
+{
+    Field("Character", "m_lastHit", "HitData");
+    Field("Character", "m_nview", "ZNetView");
+    Field("Hud", "m_statusEffects", "System.Collections.Generic.List`1<UnityEngine.RectTransform>");
+    Field("CharacterDrop", "s_pseudoCounter", "System.Collections.Generic.Dictionary`2<System.Int32,System.Int32>");
+}
+else
+{
 Method("Fireplace", "RPC_AddFuel", "System.Void", new[] { "System.Int64" });
 Method("Smelter", "RPC_AddFuel", "System.Void", new[] { "System.Int64" });
 Method("Smelter", "RPC_AddOre", "System.Void", new[] { "System.Int64", "System.String" }, new[] { "System.Int64", "System.String", "System.Boolean" });
@@ -64,9 +73,11 @@ Field("Inventory", "m_height", "System.Int32");
 Field("PrivateArea", "m_allAreas", "System.Collections.Generic.List`1<PrivateArea>");
 Field("ZDOMan", "m_objectsByID", "System.Collections.Generic.Dictionary`2<ZDOID,ZDO>");
 Field("ItemStand", "m_visualItem", "UnityEngine.GameObject");
+}
 
 // Verify Harmony targets too; private patched methods do not occur as CLR references.
-foreach (var type in plugin.MainModule.Types)
+IEnumerable<TypeDefinition> AllTypes(IEnumerable<TypeDefinition> types) => types.SelectMany(t => new[] { t }.Concat(AllTypes(t.NestedTypes)));
+foreach (var type in AllTypes(plugin.MainModule.Types))
 foreach (var patch in type.CustomAttributes.Where(a => a.AttributeType.FullName == "HarmonyLib.HarmonyPatch" && a.ConstructorArguments.Count >= 2))
 {
     if (patch.ConstructorArguments[0].Value is not TypeReference target || patch.ConstructorArguments[1].Value is not string method) continue;
