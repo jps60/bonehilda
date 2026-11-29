@@ -1,5 +1,6 @@
 using System;
 using System.Globalization;
+using System.Collections.Generic;
 using BepInEx.Bootstrap;
 using HarmonyLib;
 using UnityEngine;
@@ -8,6 +9,55 @@ namespace ValheimTrophyPercent
 {
     public static class DropReader
     {
+        // Loaded player counters may belong to an earlier world or loot owner.
+        // Only a roll observed in this session establishes a usable local counter.
+        static readonly Dictionary<int, int> observed = new Dictionary<int, int>();
+        static int Key(string trophy, float chance) => unchecked(trophy.GetStableHashCode() + (int)(chance * 1000f));
+
+        public static void Clear() => observed.Clear();
+
+        public static void ObserveLocalRoll(string trophy, float chance)
+        {
+            int key = Key(trophy, chance);
+            observed.Remove(key);
+            int value;
+            if (chance > 0 && chance <= .3f && ZoneSystem.instance != null &&
+                !ZoneSystem.instance.GetGlobalKey(GlobalKeys.NoPseudoDrops) &&
+                CharacterDrop.s_pseudoCounter.TryGetValue(key, out value)) observed[key] = value;
+        }
+
+        public static void InvalidateEnemy(string enemy)
+        {
+            // Clear conservatively even for unknown/modded creature mappings. Vanilla
+            // registers a kill before rolling its loot; a local roll then re-establishes
+            // its counter. A remote roll cannot silently leave an old number visible.
+            observed.Clear();
+        }
+
+        [HarmonyPatch(typeof(Player), nameof(Player.Load))]
+        static class PlayerLoad
+        {
+            static void Prefix() => Clear();
+        }
+
+        [HarmonyPatch(typeof(Game), nameof(Game.RPC_RegisterKill))]
+        static class RegisterKill
+        {
+            static void Postfix(string enemyName) => InvalidateEnemy(enemyName);
+        }
+
+        [HarmonyPatch(typeof(CharacterDrop), nameof(CharacterDrop.GenerateDropList))]
+        static class LootRolled
+        {
+            static void Postfix(CharacterDrop __instance, Character ___m_character)
+            {
+                int multiplier = ___m_character == null ? 1 : Math.Max(1, (int)Math.Pow(2, ___m_character.GetLevel() - 1));
+                foreach (var drop in __instance.m_drops)
+                    if (drop.m_prefab != null)
+                        ObserveLocalRoll(drop.m_prefab.name, drop.m_chance * (drop.m_levelMultiplier ? multiplier : 1));
+            }
+        }
+
         public static bool TryRemaining(string trophy, float chance, out int remaining)
         {
             remaining = 0;
@@ -15,7 +65,7 @@ namespace ValheimTrophyPercent
                 ZoneSystem.instance.GetGlobalKey(GlobalKeys.NoPseudoDrops)) return false;
             int value;
             // Match GenerateDropList exactly: truncation, not rounding or nearest-hash guesses.
-            if (!CharacterDrop.s_pseudoCounter.TryGetValue(unchecked(trophy.GetStableHashCode() + (int)(chance * 1000f)), out value)) return false;
+            if (!observed.TryGetValue(Key(trophy, chance), out value)) return false;
             remaining = Math.Max(1, value);
             return true;
         }

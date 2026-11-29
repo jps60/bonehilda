@@ -11,7 +11,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Tracking regression checks failed.' }
 if ($LASTEXITCODE -ne 0) { throw 'Build failed.' }
 $dll = "$PSScriptRoot/bin/Release/netstandard2.1/TrophyPercent.dll"
 $version = [Reflection.AssemblyName]::GetAssemblyName($dll).Version.ToString(3)
-if ($version -ne '1.6.1') { throw 'Unexpected assembly version.' }
+if ($version -ne '1.6.2') { throw 'Unexpected assembly version.' }
 & $Dotnet run --project "$root/tools/CompatibilityCheck" -c Release -- $dll $GameManaged $BepInExCore
 if ($LASTEXITCODE -ne 0) { throw 'Installed-game API audit failed.' }
 $stage = Join-Path $root ('dist/trophypercent-' + [guid]::NewGuid().ToString('N'))

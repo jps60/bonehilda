@@ -17,7 +17,7 @@ namespace ValheimTrophyPercent
         // Define your mod credentials as constants
         const string pluginGUID = "Combifightet.TrophyPercent";
         const string pluginName = "Valheim Trophy Percent";
-        const string pluginVersion = "1.6.1";
+        const string pluginVersion = "1.6.2";
 
         // Create the Harmony instance using your GUID
         private readonly Harmony HarmonyInstance = new Harmony(pluginGUID);

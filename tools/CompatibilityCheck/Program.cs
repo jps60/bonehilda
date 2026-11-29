@@ -47,6 +47,10 @@ if (plugin.Name.Name == "TrophyPercent")
     Field("Character", "m_nview", "ZNetView");
     Field("Hud", "m_statusEffects", "System.Collections.Generic.List`1<UnityEngine.RectTransform>");
     Field("CharacterDrop", "s_pseudoCounter", "System.Collections.Generic.Dictionary`2<System.Int32,System.Int32>");
+    Field("CharacterDrop", "m_character", "Character");
+    Method("Game", "RPC_RegisterKill", "System.Void", new[] { "System.Int64", "System.String", "System.Int32", "System.Int32", "System.Int32", "System.Boolean" });
+    Method("Player", "Load", "System.Void", new[] { "ZPackage" });
+    Method("CharacterDrop", "GenerateDropList", "System.Collections.Generic.List`1<System.Collections.Generic.KeyValuePair`2<UnityEngine.GameObject,System.Int32>>", Array.Empty<string>());
 }
 else
 {

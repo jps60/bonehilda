@@ -356,7 +356,7 @@ namespace ValheimTrophyPercent
             TrophyDropChances.TryGetValue(trophy, out chance);
             int remaining;
             string summary = chance >= 1 ? "Guaranteed next kill" :
-                DropReader.TryRemaining(trophy, chance, out remaining) ? remaining + " left (0 stars)" :
+                DropReader.TryRemaining(trophy, chance, out remaining) ? "Local: " + remaining + " left (0 stars)" :
                 (chance * 100).ToString("0.#") + "% base (no counter)";
             return name + " · " + kills + " kills\n" + summary;
         }
@@ -368,8 +368,8 @@ namespace ValheimTrophyPercent
             int remaining;
             string text;
             if (chance >= 1) text = "Guaranteed next kill";
-            else if (DropReader.TryRemaining(trophyPrefab, chance, out remaining)) text = remaining + " kills left (0 stars)";
-            else text = (chance * 100).ToString("0.#") + "% base chance (counter unknown)";
+            else if (DropReader.TryRemaining(trophyPrefab, chance, out remaining)) text = remaining + " kills left (local loot owner, 0 stars)\nOnly valid when this client rolls the loot.";
+            else text = (chance * 100).ToString("0.#") + "% base chance (loot-owner counter unavailable)\nRemote loot counters are not synchronized by Valheim.";
             string key;
             return text + (TrophyToEnemy.TryGetValue(trophyPrefab, out key) ? " | " + GetKillCount(key) + " kills" : "");
         }

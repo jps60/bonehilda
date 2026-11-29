@@ -1,3 +1,10 @@
+# 1.6.2
+
+- Stop trusting saved multiplayer counters that can freeze when another client generates loot.
+- Observe local loot rolls, label their counters as local, and invalidate readings on credited kills and character/world loads.
+- Show base drop chance when the loot-owner counter is unavailable; never simulate a decrement or alter the game counter.
+- Add regression coverage for remote kills, local rolls, tier isolation and session resets.
+
 # 1.6.1
 
 - Align trophy icons with the actual MinimalStatusEffects icon column and place compact, left-aligned labels to their right.
