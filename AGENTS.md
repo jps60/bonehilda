@@ -1,4 +1,10 @@
-# Project delivery instructions
+# Project scope
+
+This is a Valheim workspace for mod development, gameplay tools, configuration, assets, and experiments. Bonehilda is one mod within that broader scope. Follow the user's requested Valheim task without assuming every change belongs to Bonehilda.
+
+Keep each mod's identity, versions, dependencies, and release artifacts separate. The Bonehilda delivery workflow below applies to requested Bonehilda builds; unrelated Valheim work should use its own appropriate checks and packaging.
+
+# Bonehilda delivery instructions
 
 The user has authorized the following standing workflow for every requested build:
 
