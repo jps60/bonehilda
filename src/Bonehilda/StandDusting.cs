@@ -213,7 +213,9 @@ internal sealed class StandDustPlan
         Contact = new Vector3[count]; Surface = new Vector3[count]; Handle = new Vector3[count]; Stroke = new Vector3[count]; Touch = new float[count];
         var half = Max;
         // Strokes stay inside a reachable window; large faces are cleaned locally.
-        var hx = Mathf.Min(half.x, .34f); var hy = Mathf.Min(half.y, .40f); var hz = Mathf.Min(half.z, .30f);
+        // Tops are worked with a torso turn, so they allow a longer reach.
+        var topFace = keys.Length > 0 && keys[0].Face == DustFace.Top;
+        var hx = Mathf.Min(half.x, topFace ? .44f : .34f); var hy = Mathf.Min(half.y, .40f); var hz = Mathf.Min(half.z, .30f);
         Trimmed = (hx < half.x ? 1 : 0) + (hy < half.y ? 1 : 0) + (hz < half.z ? 1 : 0);
         var low = FeetY + ShoulderHeight * (Height == DustHeight.Overhead ? .95f : .45f);
         var high = FeetY + ShoulderHeight * (Height == DustHeight.Overhead ? 1.45f : 1.12f);
@@ -242,52 +244,134 @@ internal sealed class StandDustPlan
             }
             normals[i] = n; shell[i] = p; Touch[i] = 1 - key.Lift;
             var depth = key.Face == DustFace.Top ? 2 * half.y : key.Face == DustFace.Rim ? Mathf.Max(half.x, half.z) : 2 * half.z;
-            depthOffset[i] = probes.Hit(p + n * .30f, -n, .30f + depth, out var distance) ? .30f - distance : float.NaN;
+            // The feather fan is wider than a blade or a rim, so probe a small
+            // patch under it and keep the outermost hit.
+            Vector3 t1, t2;
+            switch (key.Face)
+            {
+                case DustFace.Top: t1 = Right; t2 = Normal; break;
+                case DustFace.Rim: t1 = Vector3.up; t2 = Vector3.Cross(Vector3.up, n).normalized; break;
+                default: t1 = Right; t2 = Vector3.up; break;
+            }
+            var outer = float.NaN;
+            foreach (var o in Patch)
+            {
+                var from = p + t1 * o.x + t2 * o.y + n * .30f;
+                if (probes.Hit(from, -n, .30f + depth, out var distance) && (float.IsNaN(outer) || .30f - distance > outer)) outer = .30f - distance;
+            }
+            depthOffset[i] = outer;
         }
-        // Follow the outer limit: a windowed maximum avoids diving into gaps
-        // between a blade and its guard, and keeps the path smooth.
+        // Gaps the patch missed take their neighbours' depth instead of
+        // dropping to the bounding box, which made the hand bob.
         for (var i = 0; i < count; i++)
         {
-            var outer = float.NegativeInfinity;
-            for (var j = Mathf.Max(0, i - 4); j <= Mathf.Min(count - 1, i + 4); j++)
-                if (!float.IsNaN(depthOffset[j])) outer = Mathf.Max(outer, depthOffset[j]);
-            if (float.IsNegativeInfinity(outer)) { outer = 0; if (Touch[i] > .5f) Air++; }
-            else if (Touch[i] > .5f) Snapped++;
-            Surface[i] = shell[i] + normals[i] * Mathf.Min(0, outer);
-            Contact[i] = Surface[i] + normals[i] * (Clearance + LiftDistance * (1 - Touch[i]));
+            if (!float.IsNaN(depthOffset[i])) { if (Touch[i] > .5f) Snapped++; continue; }
+            if (Touch[i] > .5f) Air++;
+            int before = i - 1, after = i + 1;
+            while (before >= 0 && float.IsNaN(depthOffset[before])) before--;
+            while (after < count && float.IsNaN(depthOffset[after])) after++;
+            depthOffset[i] = before < 0 && after >= count ? 0f : before < 0 ? Raw(after) : after >= count ? Raw(before)
+                : Mathf.Lerp(Raw(before), Raw(after), (i - before) / (float)(after - before));
         }
-        // Aim handles at a relaxed grip below the shoulder, so the hand stays clear of her face.
-        var shoulder = StandPoint + Vector3.up * (ShoulderHeight - (Height == DustHeight.Overhead ? .05f : .30f)) + Right * .20f;
+        float Raw(int k) => depthOffset[k];
+        // Follow the outer limit: a windowed maximum rides over gaps between a
+        // blade and its guard, then a blur removes the steps it leaves.
+        var outerLimit = Blur(WindowMax(depthOffset, 5), 3);
+        for (var i = 0; i < count; i++)
+            Surface[i] = shell[i] + normals[i] * Mathf.Min(0, outerLimit[i]);
+
+        // Handle: from the feathers back toward her right side at a band-specific
+        // elevation, so the hand stays low and relaxed. The hand leads the
+        // feathers along a stroke. Blocked handles tip toward the face normal.
+        var body = StandPoint + Right * .20f;
+        var elevation = StandDustPolicy.HandleElevation(Height) * Mathf.Deg2Rad;
+        var unsafeWeight = new float[count];
         for (var i = 0; i < count; i++)
         {
             var n = normals[i];
-            var toShoulder = (shoulder - Contact[i]).normalized;
+            var contact = Surface[i] + n * (Clearance + LiftDistance * (1 - Touch[i]));
+            var flat = Vector3.ProjectOnPlane(body - contact, Vector3.up);
+            if (flat.sqrMagnitude < .0001f) flat = Normal;
+            var preferred = (flat.normalized * Mathf.Cos(elevation) + Vector3.up * Mathf.Sin(elevation)).normalized;
+            var along = Surface[Mathf.Min(count - 1, i + 2)] - Surface[Mathf.Max(0, i - 2)];
+            along = Vector3.ProjectOnPlane(along, n) * (Rate / 4f);
+            var lead = Vector3.ClampMagnitude(along * .30f, .22f) * Touch[i];
+            preferred = (preferred + lead).normalized;
             var safe = false;
-            foreach (var weight in new[] { .40f, .70f, 1f })
+            foreach (var weight in new[] { 0f, .30f, .60f, 1f })
             {
-                var dir = (toShoulder * (1 - weight) + n * weight).normalized;
-                if (Vector3.Dot(dir, toShoulder) < -.2f) continue;
+                var dir = (preferred * (1 - weight) + n * weight).normalized;
                 Handle[i] = dir;
-                if (!probes.Hit(Contact[i] + dir * .06f, dir, HandleLength, out _)) { safe = true; break; }
+                if (!probes.Hit(contact + dir * .06f, dir, HandleLength, out _)) { safe = true; break; }
             }
-            if (!safe)
-            {
-                Unsafe++;
-                Touch[i] = 0;
-                Contact[i] += n * .08f;
-            }
+            if (!safe) { Unsafe++; unsafeWeight[i] = 1; }
         }
+        Handle = Blur(Handle, 4);
+        unsafeWeight = Blur(WindowMax(unsafeWeight, 3), 3);
+        for (var i = 0; i < count; i++) Touch[i] *= 1 - unsafeWeight[i];
+        for (var i = 0; i < count; i++)
+            Contact[i] = Surface[i] + normals[i] * (Clearance + LiftDistance * (1 - Touch[i]) + .08f * unsafeWeight[i]);
         for (var i = 0; i < count; i++)
         {
             var d = Contact[Mathf.Min(count - 1, i + 1)] - Contact[Mathf.Max(0, i - 1)];
             Stroke[i] = Vector3.ProjectOnPlane(d, normals[i]);
         }
+        // Where she looks and turns: a slow average of the feathers' path, so the
+        // head and torso drift with the work instead of twitching with each flick.
+        Focus = Blur(Contact, 9);
         normalsCache = normals;
     }
 
-    private Vector3[] normalsCache = Array.Empty<Vector3>();
+    private static readonly Vector2[] Patch =
+    {
+        Vector2.zero, new Vector2(0, .025f), new Vector2(0, -.025f), new Vector2(0, .05f), new Vector2(0, -.05f),
+        new Vector2(.025f, 0), new Vector2(-.025f, 0)
+    };
 
-    internal void At(float time, out Vector3 contact, out Vector3 normal, out Vector3 handle, out Vector3 stroke, out float touch)
+    private static float[] WindowMax(float[] values, int radius)
+    {
+        var result = new float[values.Length];
+        for (var i = 0; i < values.Length; i++)
+        {
+            var m = float.NegativeInfinity;
+            for (var j = Mathf.Max(0, i - radius); j <= Mathf.Min(values.Length - 1, i + radius); j++) m = Mathf.Max(m, values[j]);
+            result[i] = m;
+        }
+        return result;
+    }
+
+    private static float Weight(int offset, int radius) { var x = offset / (radius * .5f + .0001f); return Mathf.Exp(-.5f * x * x); }
+
+    private static float[] Blur(float[] values, int radius)
+    {
+        var result = new float[values.Length];
+        for (var i = 0; i < values.Length; i++)
+        {
+            float sum = 0, total = 0;
+            for (var j = Mathf.Max(0, i - radius); j <= Mathf.Min(values.Length - 1, i + radius); j++)
+            { var w = Weight(j - i, radius); sum += values[j] * w; total += w; }
+            result[i] = sum / total;
+        }
+        return result;
+    }
+
+    private static Vector3[] Blur(Vector3[] values, int radius)
+    {
+        var result = new Vector3[values.Length];
+        for (var i = 0; i < values.Length; i++)
+        {
+            var sum = Vector3.zero; float total = 0;
+            for (var j = Mathf.Max(0, i - radius); j <= Mathf.Min(values.Length - 1, i + radius); j++)
+            { var w = Weight(j - i, radius); sum += values[j] * w; total += w; }
+            result[i] = sum / total;
+        }
+        return result;
+    }
+
+    private Vector3[] normalsCache = Array.Empty<Vector3>();
+    internal Vector3[] Focus = Array.Empty<Vector3>();
+
+    internal void At(float time, out Vector3 contact, out Vector3 normal, out Vector3 handle, out Vector3 stroke, out float touch, out Vector3 focus)
     {
         var f = Mathf.Clamp(time * Rate, 0, Contact.Length - 1);
         var i = Mathf.Min(Contact.Length - 2, Mathf.FloorToInt(f)); var u = f - i;
@@ -298,6 +382,7 @@ internal sealed class StandDustPlan
         handle = Vector3.Slerp(Handle[i], Handle[j], u).normalized;
         stroke = Vector3.Lerp(Stroke[i], Stroke[j], u) * Rate * .5f;
         touch = Mathf.Lerp(Touch[i], Touch[j], u);
+        focus = Vector3.Lerp(Focus[i], Focus[j], u);
     }
 
     internal bool Inside(Vector3 world, float margin)
@@ -498,10 +583,17 @@ internal sealed class StandDustDraft : MonoBehaviour
         posed = false;
     }
 
+    // Hand the duster back to its belt loop. The stow path ends with the duster
+    // exactly at the loop, so the switch is invisible.
     private void ReturnTool()
     {
         if (!lent || !duster) return;
         duster.Lent = false; lent = false;
+        var tool = duster.Tool; var belt = duster.Belt;
+        if (tool && belt && tool!.parent != belt)
+        {
+            tool.SetParent(belt, true); tool.localPosition = Vector3.zero; tool.localRotation = Quaternion.identity;
+        }
     }
 
     private void LateUpdate()
@@ -539,78 +631,139 @@ internal sealed class StandDustDraft : MonoBehaviour
         Pose(plan, elapsed);
     }
 
+    private static float Ease(float from, float to, float x) => Mathf.SmoothStep(0, 1, Mathf.Clamp01((x - from) / (to - from)));
+
+    // The fan's middle, pushed out to its outermost feather along the surface
+    // normal. Tracking one extreme feather hopped between vanes as the duster
+    // turned and jerked the wrist sideways.
+    private static Vector3 Fan(Transform tool, Transform plume, Vector3 normal)
+    {
+        var center = Vector3.Lerp(tool.TransformPoint(Vector3.up * .45f), plume.TransformPoint(Vector3.up * .23f), .84f);
+        var outer = DusterPlume.Extreme(tool, plume, -normal);
+        return center - normal * Vector3.Dot(outer - center, -normal);
+    }
+
     private void Pose(StandDustPlan plan, float elapsed)
     {
-        var tool = duster.Tool; var plume = duster.Plume; var grip = duster.Grip;
-        if (!tool || !plume || grip == null) return;
-        if (!lent)
+        var tool = duster.Tool; var plume = duster.Plume; var grip = duster.Grip; var belt = duster.Belt;
+        if (!tool || !plume || grip == null || !belt) return;
+        var socket = grip.Socket;
+        // Draw and stow share one timeline: e runs 0 -> 1 while drawing, stays 1
+        // while working and runs 1 -> 0 while stowing. Below Grab the hand travels
+        // to the belt loop; the duster changes hands there, then rides up to the
+        // first stroke (or back down from the last one).
+        var e = Mathf.Clamp01(Mathf.Min(elapsed / StandDustPolicy.Settle, (plan.Total - elapsed) / StandDustPolicy.Recover));
+        const float grab = StandDustPolicy.Grab;
+        var armWeight = Ease(0, grab, e);
+        var carry = Ease(grab, 1, e);
+        var body = Ease(0, 1, e);
+        var holding = e >= grab;
+        if (holding && !lent)
         {
             duster.Lent = true; lent = true;
-            tool!.SetParent(grip.Socket, true); tool.localPosition = Vector3.zero; tool.localRotation = Quaternion.identity;
+            tool!.SetParent(socket, true);
         }
-        var blend = Mathf.SmoothStep(0, 1, Mathf.Clamp01(Mathf.Min(elapsed / StandDustPolicy.Settle, (plan.Total - elapsed) / StandDustPolicy.Recover)));
-        plan.At(elapsed - StandDustPolicy.Settle, out var contact, out var normal, out var handleDir, out var stroke, out var touch);
-        // Lift clear of the display while the arm blends in and out.
-        contact += normal * (.10f * (1 - blend));
+        else if (!holding && lent) ReturnTool();
+
+        plan.At(Mathf.Clamp(elapsed - StandDustPolicy.Settle, 0, plan.Working), out var contact, out var normal, out var handleDir, out var stroke, out var touch, out var focus);
+        // Hover clear of the display while the duster travels in and out.
+        contact += normal * (.12f * (1 - carry));
+        touch *= carry; stroke *= carry;
 
         spineRest = spine.localRotation; headRest = head.localRotation;
         shoulderRest = shoulder.localRotation; elbowRest = elbow.localRotation; handRest = hand.localRotation;
         freeArmRest = freeArm.localRotation; freeElbowRest = freeElbow.localRotation; freeHandRest = freeHand.localRotation;
         posed = true;
 
+        // Body: turn toward the slow focus path, lead slightly with the shoulder
+        // along a stroke, and shift weight toward the side being worked.
         var forward = transform.forward; var right = transform.right;
-        var flat = Vector3.ProjectOnPlane(contact - spine.position, Vector3.up);
-        var yaw = Mathf.Clamp(Vector3.SignedAngle(forward, flat, Vector3.up), -24f, 24f) * .55f;
+        var flat = Vector3.ProjectOnPlane(focus - spine.position, Vector3.up);
+        var yaw = Mathf.Clamp(Vector3.SignedAngle(forward, flat, Vector3.up), -30f, 30f) * .55f;
+        yaw += Mathf.Clamp(Vector3.Dot(stroke, right) * 4f, -3.5f, 3.5f);
         var lean = StandDustPolicy.Lean(plan.Height);
-        var torso = Quaternion.AngleAxis(yaw * blend, Vector3.up) * Quaternion.AngleAxis(lean * blend, right);
+        var torso = Quaternion.AngleAxis(yaw * body, Vector3.up) * Quaternion.AngleAxis(lean * body, right);
         spine.rotation = torso * spine.rotation;
 
         var armSpan = Vector3.Distance(shoulder.position, elbow.position) + Vector3.Distance(elbow.position, hand.position);
         var legLength = Vector3.Distance(freeThigh.position, freeKnee.position) * 2f;
-        var need = shoulder.position.y - contact.y - .80f * armSpan - .22f;
+        var need = shoulder.position.y - focus.y - .80f * armSpan - .22f;
         var minDrop = plan.Height == DustHeight.Floor ? .18f * legLength : .015f;
         var drop = Mathf.Clamp(need, minDrop, Mathf.Max(minDrop, StandDustPolicy.MaxDrop(plan.Height) * legLength));
         var advance = plan.Height <= DustHeight.Low ? .10f : .05f;
-        stance.Shift((forward * advance - Vector3.up * drop) * blend, forward, right);
+        var sway = Mathf.Clamp(Vector3.Dot(focus - plan.Center, plan.Right) * .10f, -.035f, .035f);
+        stance.Shift((forward * advance - Vector3.up * drop + right * sway) * body, forward, right);
 
-        var gaze = contact - head.position;
-        var nod = Quaternion.FromToRotation(torso * forward, gaze);
-        head.rotation = Quaternion.RotateTowards(Quaternion.identity, nod, (plan.Height == DustHeight.Overhead ? 34f : 28f) * blend) * head.rotation;
+        // Glance down at the belt loop while reaching for it, then follow the work.
+        var look = Vector3.Lerp(belt!.position, Vector3.Lerp(focus, contact, .35f), Ease(.15f, .65f, e));
+        var nod = Quaternion.FromToRotation(torso * forward, look - head.position);
+        head.rotation = Quaternion.RotateTowards(Quaternion.identity, nod, (plan.Height == DustHeight.Overhead ? 34f : 28f) * Ease(0, .4f, e)) * head.rotation;
 
-        // Spare hand: on the knee for floor work, otherwise against the apron.
+        // Spare hand: on the knee for floor work, otherwise on her hip with the
+        // elbow out, clear of the duster's path.
         var width = Vector3.Distance(freeArm.position, shoulder.position);
-        var rest = plan.Height == DustHeight.Floor
+        var floor = plan.Height == DustHeight.Floor;
+        var rest = floor
             ? freeKnee.position + Vector3.up * .06f + forward * .04f - right * .02f
-            : freeThigh.position + width * (-right * .48f + forward * .38f - Vector3.up * .15f);
-        DustingStance.Reach(freeArm, freeElbow, freeHand.position, rest, -right - forward * .45f, blend);
+            : freeThigh.position + width * (Vector3.up * .42f - right * .30f + forward * .06f);
+        DustingStance.Reach(freeArm, freeElbow, freeHand.position, rest, floor ? -right - forward * .45f : -right - forward * .55f, body);
 
-        // Right arm: orient the duster along the planned handle direction, then
-        // place the wrist so the outermost feathers meet the contact point.
-        duster.Grip!.CloseFingers();
+        // Right arm. Work pose: the duster lies along the planned handle
+        // direction and the outermost feathers meet the contact point. The roll
+        // hint changes continuously so the wrist never flips.
+        grip.CloseFingers();
+        var socketRotation = Quaternion.Inverse(hand.rotation) * socket.rotation;
+        var socketOffset = Quaternion.Inverse(hand.rotation) * (socket.position - hand.position);
         var pointing = -handleDir;
-        var upHint = Mathf.Abs(Vector3.Dot(pointing, Vector3.up)) > .85f ? -forward : Vector3.up;
-        hand.rotation = Quaternion.LookRotation(pointing, upHint) * Quaternion.Inverse(Quaternion.LookRotation(tool!.up, grip.Dorsal)) * hand.rotation;
-        var desired = hand.rotation;
-        var feathers = DusterPlume.Extreme(tool, plume!, -normal);
+        var steep = Ease(.70f, .95f, Mathf.Abs(Vector3.Dot(pointing, Vector3.up)));
+        var upHint = Vector3.Slerp(Vector3.up, -forward, steep);
+        var work = Quaternion.LookRotation(pointing, upHint) * Quaternion.Inverse(Quaternion.LookRotation(socket.up, grip.Dorsal)) * hand.rotation;
+        var held = lent ? tool!.localRotation : Quaternion.identity;
+        if (lent) { tool!.localPosition = Vector3.zero; tool.localRotation = Quaternion.identity; }
+        var saved = hand.rotation;
+        hand.rotation = work;
+        var featherOffset = lent ? Fan(tool!, plume!, normal) - hand.position : work * socketOffset;
+        hand.rotation = saved;
+        if (lent) tool!.localRotation = held;
         var goal = contact - normal * (.006f * touch);
-        var wrist = goal - (feathers - hand.position);
-        var pole = plan.Height == DustHeight.Overhead ? right * .85f - forward * .25f - Vector3.up * .25f
+        var workWrist = goal - featherOffset;
+
+        // Belt pose: point the socket along the hanging duster, palm at the loop.
+        var beltUp = belt.rotation * Vector3.up;
+        var grabRotation = Quaternion.FromToRotation(work * socketRotation * Vector3.up, beltUp) * work;
+        var grabWrist = belt.position - grabRotation * socketOffset;
+
+        // Carry: rise first, tip the feathers over later, along a slight arc.
+        var wristTarget = Vector3.Lerp(grabWrist, workWrist, Ease(0, .80f, carry))
+            + (Vector3.up * .08f + forward * .04f) * Mathf.Sin(Mathf.PI * carry);
+        var handTarget = Quaternion.Slerp(grabRotation, work, Ease(.25f, 1f, carry));
+        var workPole = plan.Height == DustHeight.Overhead ? right * .85f - forward * .25f - Vector3.up * .25f
             : right * .92f - Vector3.up * .36f - forward * .46f;
-        DustingStance.Reach(shoulder, elbow, hand.position, wrist, pole, 1f);
-        hand.rotation = desired;
-        feathers = DusterPlume.Extreme(tool, plume!, -normal);
-        ContactError = touch > .5f ? Vector3.Distance(feathers, goal) : 0f;
+        var pole = Vector3.Lerp(right * .9f + forward * .35f - Vector3.up * .2f, workPole, carry);
+        hand.rotation = handTarget;
+        DustingStance.Reach(shoulder, elbow, hand.position, wristTarget, pole, 1f);
+        hand.rotation = handTarget;
+        shoulder.localRotation = Quaternion.Slerp(shoulderRest, shoulder.localRotation, armWeight);
+        elbow.localRotation = Quaternion.Slerp(elbowRest, elbow.localRotation, armWeight);
+        hand.localRotation = Quaternion.Slerp(handRest, hand.localRotation, armWeight);
+
+        if (lent)
+        {
+            // Settle the duster into the hand while it rises; at the loop it sits
+            // exactly as it hangs from the belt.
+            var atBelt = Quaternion.Inverse(grabRotation * socketRotation) * belt.rotation;
+            tool!.localPosition = Vector3.zero;
+            tool.localRotation = Quaternion.Slerp(atBelt, Quaternion.identity, Ease(0, .55f, carry));
+        }
+        var feathers = lent ? Fan(tool!, plume!, normal) : goal;
+        ContactError = lent && carry >= 1 && touch > .5f ? Vector3.Distance(feathers, goal) : 0f;
         var speed = Mathf.Clamp(stroke.magnitude * 2f, 0, 1.2f);
-        DusterPlume.Bend(plume!, tool, stroke.sqrMagnitude > .0001f ? stroke.normalized : Vector3.zero, speed, touch, blend);
+        if (lent) DusterPlume.Bend(plume!, tool!, stroke.sqrMagnitude > .0001f ? stroke.normalized : Vector3.zero, speed, touch, carry);
 
         // Conservative clipping metric: handle points inside the display bounds.
         var inside = 0;
-        for (var k = 0; k <= 5; k++) if (plan.Inside(tool.TransformPoint(Vector3.up * (.04f * k)), .01f)) inside++;
+        if (lent) for (var k = 0; k <= 5; k++) if (plan.Inside(tool!.TransformPoint(Vector3.up * (.04f * k)), .01f)) inside++;
         HandleInside = inside;
-
-        shoulder.localRotation = Quaternion.Slerp(shoulderRest, shoulder.localRotation, blend);
-        elbow.localRotation = Quaternion.Slerp(elbowRest, elbow.localRotation, blend);
-        hand.localRotation = Quaternion.Slerp(handRest, hand.localRotation, blend);
 
         if (lastTouch > .5f && touch <= .5f && stroke.sqrMagnitude > .0001f) duster.Dust?.Puff(feathers, stroke.normalized);
         lastTouch = touch;

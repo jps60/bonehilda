@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.43
+
+- Fix the review recordings: each frame is now its own engine frame. Unity skins meshes once per frame, so the old recorder showed the dress and body lagging the bones and duster, which read as jumpy, separating clothes. Shoo and sweep recordings had the same fault.
+- Stand dusting: she reaches across to her belt loop and draws the duster, carries it up and tips it onto the display, then stows it the same way. The duster no longer snaps between belt and hand.
+- Strokes follow a spline through their keys instead of stopping dead at each one. Surface tracking samples the feather fan's width and is smoothed; she aims the fan's centre rather than whichever single feather is outermost, which removes sideways wrist hops.
+- Short flicks on flat items work steadily along the item and push the dust off the far end, instead of jumping side to side.
+- She holds the duster low at a height-specific angle, stands back far enough at table height to extend her arm, and rests her free hand on her hip. Head, torso turn, weight shift and knee dip follow a slow focus path.
+- Review page: 30 fps with profile, front three-quarter and top-down views. The table-height sword stand is the fully refined reference clip.
+- Private probes: patch Valheim's audio managers to stay silent in rendered runs, mute the probe's Windows mixer session, record an audio timeline, and restore the remembered valheim.exe mixer entries afterwards.
+
 ## 0.4.42
 
 - Draft branch only: stand and decoration dusting is playable in game through `bonehilda_dust`. Five reusable families (short flicks, broad sweep, rim follow, vertical wipe, overhead arc) are adapted per target from the displayed model's measured bounds, mount (vertical/horizontal stand, freestanding), shoulder-relative height band and shape.

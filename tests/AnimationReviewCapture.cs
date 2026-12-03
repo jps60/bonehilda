@@ -74,6 +74,8 @@ internal static class AnimationReviewCapture
             data.Set("BH_shooPoseVariant", variant);
             for (var frame = 0; frame < frames; frame++)
             {
+                // One engine frame per captured frame, so skinned meshes are re-skinned.
+                yield return null;
                 AccessTools.Method(component.GetType(), "Update").Invoke(component, null);
                 animator.Update(seconds / (frames - 1));
                 if (frame == 10) Debug.Log("ANIMATION REVIEW CLIPS " + name + " " + string.Join(",", animator.GetCurrentAnimatorClipInfo(0).Select(c => c.clip.name)));
@@ -98,7 +100,6 @@ internal static class AnimationReviewCapture
                     image.ReadPixels(new Rect(0, 0, 480, 540), angle * 480, 0); image.Apply();
                 }
                 File.WriteAllBytes(Path.Combine(output, name + "-" + frame.ToString("D3") + ".png"), image.EncodeToPNG());
-                if (frame % 8 == 0) yield return null;
             }
             AccessTools.Method(component.GetType(), "Update").Invoke(component, null);
             data.Set(keyName, 0L);

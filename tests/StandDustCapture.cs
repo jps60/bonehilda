@@ -41,7 +41,7 @@ internal static class StandDustCapture
         new Scene { Name = "raven-adornment", Prefab = "darkwood_raven", Height = 1.2f, Wall = true },
     };
 
-    private const int Layer = 30;
+    private const int Layer = 30, Fps = 30;
 
     internal static IEnumerator Run()
     {
@@ -56,6 +56,9 @@ internal static class StandDustCapture
                 Debug.Log("STAND DUST PREFAB: " + prefab.name + " = " + label + "; ward=" + (bool)prefab.GetComponent<PrivateArea>() + "; itemStand=" + (bool)prefab.GetComponent<ItemStand>());
         }
         var output = Path.Combine(Paths.ConfigPath, "dust-review"); Directory.CreateDirectory(output);
+        // Optional scene filter: comma-separated scene names in the trigger file.
+        var trigger = Path.Combine(Paths.ConfigPath, "dust-render.test");
+        var only = File.Exists(trigger) ? File.ReadAllText(trigger).Split(new[] { ',', '\n', '\r', ' ' }, StringSplitOptions.RemoveEmptyEntries) : new string[0];
         var origin = Player.m_localPlayer.transform.position + Vector3.up * 115;
         var coffin = UnityEngine.Object.Instantiate(ZNetScene.instance.GetPrefab("BH_Coffin_0Star"), origin + Vector3.right * 9, Quaternion.identity);
         ((MonoBehaviour)coffin.GetComponent("Coffin")).enabled = false;
@@ -90,12 +93,13 @@ internal static class StandDustCapture
         camera.clearFlags = CameraClearFlags.SolidColor; camera.backgroundColor = new Color(.11f, .14f, .17f);
         camera.cullingMask = 1 << Layer; camera.orthographic = true;
         var target = new RenderTexture(480, 540, 24); camera.targetTexture = target;
-        var image = new Texture2D(960, 540, TextureFormat.RGB24, false);
-        var measurements = new List<string> { "scene,time,touch,contactErrorMetres,handlePointsInsideBounds" };
+        var image = new Texture2D(1440, 540, TextureFormat.RGB24, false);
+        var measurements = new List<string> { "scene,time,touch,contactErrorMetres,handlePointsInsideBounds,handX,handY,handZ,tipX,tipY,tipZ,headX,headY,headZ,elbowX,elbowY,elbowZ" };
+        string Point(Vector3 v) => string.Join(",", new[] { v.x, v.y, v.z }.Select(c => c.ToString("F4", CultureInfo.InvariantCulture)));
         var plans = new List<string>();
         var checkedStructure = false;
 
-        foreach (var scene in Scenes)
+        foreach (var scene in Scenes.Where(s => only.Length == 0 || only.Contains(s.Name)))
         {
             var staged = new List<GameObject>();
             var prefab = ZNetScene.instance.GetPrefab(scene.Prefab);
@@ -152,32 +156,43 @@ internal static class StandDustCapture
             var total = (float)AccessTools.Field(plan.GetType(), "Total").GetValue(plan);
             if (!checkedStructure) { yield return Structure(worker, dust, duster, data, total, piece, scene); checkedStructure = true;
                 AccessTools.Method(draftType, "BeginNow").Invoke(dust, new object[] { piece, plan, seed }); }
-            var frames = Mathf.CeilToInt((total + .3f) * 12);
+            var frames = Mathf.CeilToInt((total + .3f) * Fps);
             var top = Mathf.Max(Bounds(obj).max.y, worker.transform.position.y + 1.9f);
-            camera.orthographicSize = Mathf.Max(1.15f, (top - origin.y) * .5f + .25f);
+            var wide = Mathf.Max(1.15f, (top - origin.y) * .5f + .25f);
             for (var frame = 0; frame < frames; frame++)
             {
+                // One engine frame per captured frame. Unity skins each renderer once
+                // per frame, so several renders in one frame left the dress and body
+                // behind the bones and the duster.
+                yield return null;
                 AccessTools.Method(draftType, "Update").Invoke(dust, null);
-                animator.Update(1f / 12f);
-                var time = frame / 12f - .1f;
+                animator.Update(1f / Fps);
+                var time = frame / (float)Fps - .1f;
                 data.Set("BH_standDustStart", ZNet.instance.GetTime().Ticks - (long)(time * TimeSpan.TicksPerSecond));
                 AccessTools.Method(draftType, "LateUpdate").Invoke(dust, null);
                 measurements.Add(string.Join(",", new[] { scene.Name, time.ToString("F3", CultureInfo.InvariantCulture),
                     ((float)AccessTools.Field(draftType, "lastTouch").GetValue(dust)).ToString("F2", CultureInfo.InvariantCulture),
                     ((float)AccessTools.Property(draftType, "ContactError").GetValue(dust, null)).ToString("F4", CultureInfo.InvariantCulture),
-                    AccessTools.Property(draftType, "HandleInside").GetValue(dust, null).ToString() }));
+                    AccessTools.Property(draftType, "HandleInside").GetValue(dust, null).ToString(),
+                    Point(animator.GetBoneTransform(HumanBodyBones.RightHand).position - origin),
+                    Point(((Transform)AccessTools.Property(duster.GetType(), "Tool").GetValue(duster, null)).TransformPoint(Vector3.up * .5f) - origin),
+                    Point(animator.GetBoneTransform(HumanBodyBones.Head).position - origin),
+                    Point(animator.GetBoneTransform(HumanBodyBones.RightLowerArm).position - origin) }));
                 foreach (var g in staged.Concat(new[] { worker, platform })) foreach (var t in g.GetComponentsInChildren<Transform>(true)) t.gameObject.layer = Layer;
                 var focus = (worker.transform.position + Vector3.up * 1.0f + Bounds(obj).center) * .5f;
                 var f = Vector3.ProjectOnPlane(center - worker.transform.position, Vector3.up).normalized; var r = Vector3.Cross(Vector3.up, f);
-                for (var angle = 0; angle < 2; angle++)
+
+                for (var angle = 0; angle < 3; angle++)
                 {
-                    camera.transform.position = focus + (angle == 0 ? r * 4f + Vector3.up * .5f : -f * 3.2f - r * 2.6f + Vector3.up * 1.4f);
-                    camera.transform.LookAt(focus); camera.Render();
+                    // Profile from her right, front three-quarter, and a close top-down view of the display.
+                    camera.orthographicSize = angle == 2 ? .62f : wide;
+                    var aim = angle == 2 ? (Bounds(obj).center + worker.transform.position) * .5f + f * .25f : focus;
+                    camera.transform.position = aim + (angle == 0 ? r * 4f + Vector3.up * .5f : angle == 1 ? f * 2.6f + r * 3.0f + Vector3.up * 1.6f : Vector3.up * 4f);
+                    camera.transform.LookAt(aim, angle == 2 ? f : Vector3.up); camera.Render();
                     RenderTexture.active = target;
                     image.ReadPixels(new Rect(0, 0, 480, 540), angle * 480, 0); image.Apply();
                 }
                 File.WriteAllBytes(Path.Combine(output, "dust-" + scene.Name + "-" + frame.ToString("D3") + ".png"), image.EncodeToPNG());
-                if (frame % 8 == 0) yield return null;
             }
             AccessTools.Method(draftType, "Update").Invoke(dust, null);
             data.Set("BH_standDustStart", 0L);

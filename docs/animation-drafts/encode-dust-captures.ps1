@@ -8,7 +8,9 @@ param(
 $ErrorActionPreference='Stop'
 if (-not $OutputDirectory) { $OutputDirectory = Join-Path $PSScriptRoot 'captures' }
 New-Item -ItemType Directory -Force $OutputDirectory | Out-Null
-$clips = Get-ChildItem -LiteralPath $InputDirectory -Filter 'dust-*-000.png' | ForEach-Object { $_.Name -replace '-000\.png$','' } | Sort-Object
+# The fully refined reference clip leads; the rest follow alphabetically.
+$clips = @(Get-ChildItem -LiteralPath $InputDirectory -Filter 'dust-*-000.png' | ForEach-Object { $_.Name -replace '-000\.png$','' } |
+    Sort-Object @{ Expression = { $_ -ne 'dust-table-stand-sword' } }, @{ Expression = { $_ } })
 if (-not $clips) { throw 'No dust capture frames found.' }
 $plans = @{}
 foreach ($line in [IO.File]::ReadAllLines((Join-Path $InputDirectory 'dust-plans.txt'))) {
@@ -17,7 +19,7 @@ foreach ($line in [IO.File]::ReadAllLines((Join-Path $InputDirectory 'dust-plans
 $media = [ordered]@{}
 foreach ($clip in $clips) {
     $outputPath = Join-Path $OutputDirectory "$clip.mp4"
-    & $FfmpegPath -hide_banner -loglevel error -y -framerate 12 -i (Join-Path $InputDirectory "$clip-%03d.png") -an -c:v libx264 -crf 23 -pix_fmt yuv420p -movflags +faststart $outputPath
+    & $FfmpegPath -hide_banner -loglevel error -y -framerate 30 -i (Join-Path $InputDirectory "$clip-%03d.png") -an -c:v libx264 -crf 23 -pix_fmt yuv420p -movflags +faststart $outputPath
     if ($LASTEXITCODE -ne 0) { throw "Failed to encode $clip" }
     $media[$clip] = @{ video = [Convert]::ToBase64String([IO.File]::ReadAllBytes($outputPath)); plan = [string]$plans[$clip] }
 }
@@ -31,7 +33,7 @@ h1{font-size:20px;margin:0 0 6px}select{font:inherit;padding:6px;background:var(
 video{display:block;width:100%;background:#1b242b;margin-top:10px;border-radius:6px}code{display:block;white-space:pre-wrap;background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:8px;margin-top:10px;font-size:12px}
 p,small{color:var(--muted)}</style></head><body><h1>Bonehilda: stand and decoration dusting review</h1>
 <select id="clip"></select><video id="video" controls loop muted playsinline></video><code id="plan"></code>
-<p>Left: profile from her right. Right: three-quarter view from behind-left. Native Valheim skeleton, outfit, feather duster, placed pieces and displayed items, posed by the production draft code. 12 fps.</p>
+<p>Left: profile from her right. Middle: front three-quarter. Right: close top-down view of the display. Native Valheim skeleton, outfit, feather duster, placed pieces and displayed items, posed by the production draft code, one engine frame per video frame at 30 fps.</p>
 <small>Muted private-world capture. Idle stance on a stationary stage; this is not an approach, navigation or multiplayer test. Displays use real equipment; the path is snapped to the visible mesh with a 1.8 cm feather clearance.</small>
 <script>
 const clips=__MEDIA__,pick=document.getElementById('clip'),video=document.getElementById('video');

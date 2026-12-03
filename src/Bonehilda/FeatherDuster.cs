@@ -20,6 +20,7 @@ internal sealed class FeatherDuster : MonoBehaviour
     internal Transform? Plume => plume;
     internal DusterGrip? Grip => grip;
     internal FeatherDust? Dust => dust;
+    internal Transform? Belt => belt;
     // A deliberate reach, a short turn, then a quicker gathering stroke.
     private static readonly AnimationCurve Travel = new AnimationCurve(
         new Keyframe(0f, 0f, 0f, 0f), new Keyframe(.26f, .49f, 2.6f, 2.6f),

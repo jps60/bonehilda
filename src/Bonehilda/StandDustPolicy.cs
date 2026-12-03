@@ -24,7 +24,9 @@ internal readonly struct DustKey
 // snaps them to the visible mesh and keeps the handle outside it.
 internal static class StandDustPolicy
 {
-    internal const float Settle = .50f, Recover = .45f;
+    // Settle: reach to the belt, draw the duster and carry it to the first stroke.
+    // Recover: the same in reverse, ending with the duster back in its loop.
+    internal const float Settle = 1.0f, Recover = .90f, Grab = .38f;
     internal const int FamilyCount = 5;
 
     internal static string? Kind(string prefab, bool itemStand, bool armorStand, bool ward, bool container)
@@ -131,20 +133,30 @@ internal static class StandDustPolicy
             }
             case DustFamily.ShortFlicks:
             {
+                // Overlapping flicks that work steadily from one end to the other and
+                // push the dust off the far end: land while moving, drag, flick off,
+                // loop back through the air to just behind where the last one ended.
                 var face = mount == DustMount.Horizontal ? DustFace.Top : DustFace.Front;
-                var spots = face == DustFace.Top
-                    ? new[] { -.55f, .55f, .40f, .10f, -.15f, -.45f, .55f, .65f }
-                    : new[] { -.50f, .45f, .45f, .58f, -.22f, -.32f, .36f, -.18f };
-                keys.Add(new DustKey(0, face, spots[0] * s, spots[1], 1));
-                var reach = narrow ? .22f : .30f;
-                for (var i = 0; i < spots.Length / 2; i++)
+                // Narrow upright pieces on a wall are worked top to bottom instead.
+                var downward = narrow && face == DustFace.Front;
+                var starts = new[] { -1.00f, -.50f, -.02f, .46f };
+                var drift = face == DustFace.Top ? new[] { .58f, .50f, .55f, .47f } : new[] { .10f, -.04f, .12f, -.02f };
+                var drags = new[] { .28f, .32f, .28f, .27f };
+                var returns = new[] { 0f, .26f, .30f, .25f };
+                const float reach = .52f, flick = .14f;
+                void Flick(float dt, float along, float across, float lift)
                 {
-                    float a = spots[2 * i], b = spots[2 * i + 1];
-                    var dir = a < 0 ? -1f : 1f;
-                    if (i > 0) Add(i == 2 ? .28f : .24f, face, a, b, 1);
-                    Add(.12f, face, a, b, 0);
-                    Add(i == 1 ? .30f : .26f, face, a + dir * reach, b + (face == DustFace.Top ? .10f : .06f), 0);
-                    Add(.12f, face, a + dir * (reach + .10f), b + .08f, .9f);
+                    if (downward) Add(dt, face, across, -along * .9f, lift);
+                    else Add(dt, face, along, across, lift);
+                }
+                if (downward) keys.Add(new DustKey(0, face, drift[0] * s, -(starts[0] - .12f) * .9f, 1));
+                else keys.Add(new DustKey(0, face, (starts[0] - .12f) * s, drift[0] + .04f, 1));
+                for (var i = 0; i < starts.Length; i++)
+                {
+                    if (i > 0) Flick(returns[i], starts[i] - .08f, drift[i] + .05f, 1);
+                    Flick(.10f, starts[i], drift[i], 0);
+                    Flick(drags[i], starts[i] + reach, drift[i] - .03f, 0);
+                    Flick(.12f, starts[i] + reach + flick, drift[i] + .05f, .9f);
                 }
                 break;
             }
@@ -195,28 +207,48 @@ internal static class StandDustPolicy
     internal static float WorkingSeconds(DustKey[] keys) => keys.Length == 0 ? 0 : keys[keys.Length - 1].Time;
     internal static float TotalSeconds(DustKey[] keys) => Settle + WorkingSeconds(keys) + Recover;
 
-    // Smooth between authored keys. Face changes only happen while lifted.
+    // A spline through the authored keys: velocity carries through each key
+    // instead of stopping dead, and the path starts and ends at rest. Face
+    // changes only happen while lifted.
     internal static DustKey Sample(DustKey[] keys, float time)
     {
         if (keys.Length == 0) return default;
         if (time <= keys[0].Time) return keys[0];
-        for (var i = 1; i < keys.Length; i++)
+        var n = keys.Length;
+        for (var i = 1; i < n; i++)
         {
             if (time > keys[i].Time) continue;
             var a = keys[i - 1]; var b = keys[i];
-            var u = (time - a.Time) / Math.Max(.0001f, b.Time - a.Time);
-            u = u * u * (3 - 2 * u);
+            var p = i >= 2 ? keys[i - 2] : a; var q = i + 1 < n ? keys[i + 1] : b;
+            var d = Math.Max(.0001f, b.Time - a.Time);
+            var u = (time - a.Time) / d;
+            float Tangent(float before, float after, float span) => span > .0001f ? (after - before) / span : 0;
+            float Curve(float pv, float av, float bv, float qv)
+            {
+                var ma = i >= 2 ? Tangent(pv, bv, b.Time - p.Time) * d : 0;
+                var mb = i + 1 < n ? Tangent(av, qv, q.Time - a.Time) * d : 0;
+                var u2 = u * u; var u3 = u2 * u;
+                return (2 * u3 - 3 * u2 + 1) * av + (u3 - 2 * u2 + u) * ma + (-2 * u3 + 3 * u2) * bv + (u3 - u2) * mb;
+            }
+            var lift = Math.Max(0f, Math.Min(1f, Curve(p.Lift, a.Lift, b.Lift, q.Lift)));
             return new DustKey(time, a.Face == b.Face ? a.Face : u < .5f ? a.Face : b.Face,
-                a.A + (b.A - a.A) * u, a.B + (b.B - a.B) * u, a.Lift + (b.Lift - a.Lift) * u);
+                Curve(p.A, a.A, b.A, q.A), Curve(p.B, a.B, b.B, q.B), lift);
         }
-        return keys[keys.Length - 1];
+        return keys[n - 1];
     }
+
+    // Preferred handle elevation above horizontal, by band: steep for floor work,
+    // shallow at table height so the hand stays near the chest, below for overhead.
+    internal static float HandleElevation(DustHeight height) => height switch
+    {
+        DustHeight.Floor => 62f, DustHeight.Low => 48f, DustHeight.Table => 30f, DustHeight.Chest => 16f, _ => -22f
+    };
 
     // Standoff from the near face, by band. Closer overhead lets the arm rise
     // without the duster tipping back over her head.
     internal static float Standoff(DustHeight height) => height switch
     {
-        DustHeight.Floor => .50f, DustHeight.Low => .52f, DustHeight.Table => .64f,
+        DustHeight.Floor => .50f, DustHeight.Low => .52f, DustHeight.Table => .84f,
         DustHeight.Chest => .76f, _ => .56f
     };
 

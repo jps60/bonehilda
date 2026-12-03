@@ -35,3 +35,23 @@ Three passes. The first showed the maid crowding chest-height displays and the h
 Final pass, feather-to-goal error while touching (median / max). Wall sword, wall shield, overhead wall shield, horizontal shield, horizontal sword and head-height helmet: **≤ 2.1 cm max** (0 median). Floor axe 0.7 / 7 cm. Ward 0 / 4 cm. Pot 0 / 16 cm at the far end of the rim arc. Crystal wall 2.6 / 19 cm. Lava lantern 4.5 / 20 cm. Asksvin skeleton 0 / 54 cm (huge outline). Armor stand 9.6 / 22 cm. Treasure chest 13.9 / 29 cm. Raven adornment 18.8 / 77 cm.
 
 **Needs your review / not yet good:** armor stand reach and handle-in-bounds frames (26, partly the box metric around the cape); treasure chest (the duster is hidden by her shin in the profile; the open lid and contents are native to the piece, which she never opens); the raven adornment, which projects far from the wall and sits above comfortable reach; crystal-wall crouch depth; wrist twist when the handle tilts steeply; all three tiers; and audio. The handle metric is a conservative bounding box, not mesh clipping.
+
+## 0.4.43 stand dusting repair
+
+The 0.4.42 recordings rendered eight poses per engine frame. Unity skins each renderer once per frame, so the dress and body mesh lagged the bones, duster and rigid parts by up to eight frames. That made the clips look jumpy, with the clothes separating from the skeleton. The recorder now advances one engine frame per video frame at 30 fps. The shoo/sweep recorder had the same fault and is fixed too.
+
+The table-height sword stand is the fully refined reference clip. Measured over one bout:
+- Feather-to-surface error while touching: median 0, max 1 cm.
+- No handle points inside the display bounds.
+- Hand peak 3.3 m/s, reached while reaching to the belt.
+- Head peak 0.33 m/s.
+- Hand height 0.97–1.47 m. The top of the range is the carry arc; during strokes it stays at chest height.
+
+Other displays after the shared fixes (median / max error while touching):
+- Every item stand, the ward, the lava lantern and the crystal wall: within 1 cm.
+- Pot: 0 / 6 cm.
+- Treasure chest: 0 / 14 cm.
+- Armor stand: 1 / 13 cm. The conservative handle metric touches its bounds.
+- Asksvin skeleton: 7 / 32 cm. Same handle metric issue.
+- Raven adornment: 1 / 17 cm. Same handle metric issue.
+Those last three still need dedicated passes.
