@@ -92,5 +92,20 @@ internal static class DusterPlume
         return low;
     }
 
+    // Outermost feather point along a direction, for contact with walls and rims.
+    internal static Vector3 Extreme(Transform handle, Transform plume, Vector3 direction)
+    {
+        var outer = End(plume);
+        var best = Vector3.Dot(outer, direction);
+        foreach (var vertex in contactVertices)
+        {
+            var bend = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(.245f, Tip, vertex.y));
+            var feather = Vector3.Lerp(handle.TransformPoint(vertex), plume.TransformPoint(vertex - Vector3.up * Ferrule), bend);
+            var d = Vector3.Dot(feather, direction);
+            if (d > best) { best = d; outer = feather; }
+        }
+        return outer;
+    }
+
     internal static Vector3 End(Transform plume) => plume.TransformPoint(Vector3.up * (Tip - Ferrule));
 }

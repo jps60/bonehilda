@@ -35,7 +35,34 @@ bonehilda_sweep long flip
 
 The five-second review holds only idle movement; legitimate work and dismissal can interrupt it. A conservative handle obstruction check can stop the review. The three paths are long draw, short gathering sweeps and diagonal fan, with a slower working stroke and lifted return. The native mesh is scaled to the maid's skeleton lengths, including star-tier size. Palm and finger fitting follows measured handle cross sections instead of putting wrists on a bounding-box centreline; a small upper-body lean and downward glance follow the work. **Review requested:** broom/maid proportions, both hand grips, fingers, dress/handle clearance, rugs at different angles, and nearby furniture. The arm solver clamps reach rather than stretching bones; residual grip errors are recorded, not treated as visually approved. These prototypes do not yet join automatic dusting runs or establish production-quality rug sweeping.
 
-## Dusting stretch set: trajectory drafts
+## Stand and decoration dusting: playable in game (0.4.42)
+
+The feather duster now cleans displays, not just table tops. `StandDustPolicy` (Unity-free, unit-checked) chooses among **five reusable motion families**; `StandDustPlan` adapts them per target at the start of each bout:
+
+| Family | Used for | Path |
+|---|---|---|
+| Short flicks | Swords, axes, narrow or fragile items, low wall mounts | Four dabs, each a short outward drag then a lift |
+| Broad sweep | Shields lying flat, broad horizontal displays | Near pass, quick lifted reset, far return pass, gathering flick |
+| Rim follow | Pots, wards, chests, bulky freestanding pieces | Arc around the outline at the shoulder, then a lower return |
+| Vertical wipe | Wall shields, crystal walls, tall faces | Two top-to-bottom columns with a lifted reset |
+| Overhead arc | Just-over-head wall mounts and head-height stands | Upward-bowed arc along the upper edge, lower return; leans back and looks up |
+
+**Selection:** the displayed item (not the stand) is measured from its visible meshes, excluding lower LODs, particles and Bonehilda's own props. Skinned equipment is baked in its current pose. Mount: vertical stand, horizontal stand (an upright item on a horizontal stand counts as a face), or freestanding. Height band is relative to the maid's shoulder (floor / low / table / chest / overhead), so tiers scale. Shape is long-narrow / broad-flat / round / bulky / irregular. Each combination has a preferred and an alternative family. Two of three bouts use the preferred one; the third uses the alternative. Paths mirror at random.
+
+**Clipping:** contact points start on the bounds shell and are snapped inward to the visible mesh. A windowed outer-limit filter keeps them from diving into gaps (blade vs. guard), with 1.8 cm feather clearance. Before each sample the handle line is ray-tested against the display; if it would pass through, the handle tilts toward the face normal, and if that still fails the stroke lifts off. Strokes are trimmed to a reachable window on large faces, and rim arcs shrink on wide objects. Body: floor work crouches with the free hand on the knee; low and table work lean in; overhead work leans back. Feet stay planted. Displayed items, containers, wards, lamps, ownership and damage are never changed.
+
+**Interruption:** real work, dismissal, seating/emotes, another cosmetic chore, a removed target or a swapped display item cancel the bout and restore every bone. The duster returns to the belt.
+
+Console review, within 12 m of a free owned maid; look at the target or stand within 6 m of it:
+
+```
+bonehilda_dust            # automatic family
+bonehilda_dust flicks|broad|rim|wipe|overhead
+bonehilda_dust plan       # print classification only
+```
+
+She walks to the planned stance, turns to the face and runs one bout. **Automatic dusting does not yet choose these targets**; that awaits your visual approval. Native recordings: [dust-review.html](dust-review.html).
+## Dusting stretch set: trajectory drafts (planning aid)
 
 Open [preview.html](preview.html) for a local, self-contained schematic player with time scrubbing, views, motion/height/shape selection and a walking shoo sketch. Its broom is a proxy; the in-game sweep command uses Kvastur geometry. The cleaning hands in the schematic are not an IK or dress-clipping validation.
 

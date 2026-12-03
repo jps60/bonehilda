@@ -7,6 +7,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../src/Bonehilda/ShooMotion.cs" Link="ShooMotion.cs" />
+    <Compile Include="../../src/Bonehilda/StandDustPolicy.cs" Link="StandDustPolicy.cs" />
     <Compile Include="../../src/Bonehilda/TameCrowdPolicy.cs" Link="TameCrowdPolicy.cs" />
     <Compile Include="../../src/Bonehilda/WorkProgress.cs" Link="WorkProgress.cs" />
     <Compile Include="../../src/Bonehilda/DressCostPolicy.cs" Link="DressCostPolicy.cs" />

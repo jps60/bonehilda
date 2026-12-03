@@ -285,6 +285,7 @@ checks = checks.Concat(PersistenceSafetyChecks()).ToArray();
 checks = checks.Concat(DressCostChecks()).ToArray();
 checks = checks.Concat(ApproachChecks()).ToArray();
 checks = checks.Concat(SupplyFailureChecks()).ToArray();
+checks = checks.Concat(StandDustChecks()).ToArray();
 foreach (var check in checks)
     if (!check.Passed) throw new Exception($"FAILED: {check.Name}");
 Console.WriteLine($"Passed {checks.Length} maintenance policy checks.");
@@ -600,4 +601,69 @@ static IEnumerable<(string Name, bool Passed)> IdleChecks()
     foreach (var boss in new[] { "TrophyEikthyr", "TrophyTheElder", "TrophyBonemass", "TrophyDragonQueen", "TrophyGoblinKing", "TrophySeekerQueen", "TrophyFader", "TrophyHatchling" })
         yield return ($"boss reaction exists: {boss}", TrophyEmotes.Map.TryGetValue(boss, out var emotes) && emotes.Length is >= 1 and <= 2);
     yield return ("mounted skeleton trophies get pointing", TrophyEmotes.Map["TrophySkeleton"].Contains("point"));
+}
+
+static IEnumerable<(string Name, bool Passed)> StandDustChecks()
+{
+    var families = Enum.GetValues(typeof(DustFamily)).Cast<DustFamily>().ToArray();
+    yield return ("stand dusting defines five reusable families", families.Length == StandDustPolicy.FamilyCount);
+    yield return ("requested display targets map to kinds",
+        StandDustPolicy.Kind("itemstand", true, false, false, false) == "item stand"
+        && StandDustPolicy.Kind("itemstandh", true, false, false, false) == "item stand"
+        && StandDustPolicy.Kind("ArmorStand_Female", false, true, false, false) == "armor stand"
+        && StandDustPolicy.Kind("piece_pot2_red", false, false, false, false) == "pot"
+        && StandDustPolicy.Kind("piece_Lavalantern", false, false, false, false) == "lava lantern"
+        && StandDustPolicy.Kind("piece_asksvinskeleton", false, false, false, false) == "asksvin skeleton"
+        && StandDustPolicy.Kind("guard_stone", false, false, true, false) == "ward"
+        && StandDustPolicy.Kind("piece_chest_treasure", false, false, false, true) == "treasure chest"
+        && StandDustPolicy.Kind("crystal_wall_1x1", false, false, false, false) == "crystal wall"
+        && StandDustPolicy.Kind("darkwood_raven", false, false, false, false) == "adornment"
+        && StandDustPolicy.Kind("wood_dragon1", false, false, false, false) == "adornment"
+        && StandDustPolicy.Kind("dverger_guardstone", false, false, true, false) == "ward");
+    yield return ("ordinary chests, wardrobes, rugs and cauldron pots are not display targets",
+        StandDustPolicy.Kind("piece_chest_wood", false, false, false, true) == null
+        && StandDustPolicy.Kind("rug_deer", false, false, false, false) == null
+        && StandDustPolicy.Kind("cauldron_ext4_pots", false, false, false, false) == null
+        && StandDustPolicy.Kind("piece_chest_warderobe", false, false, false, true) == null);
+    yield return ("height bands scale with shoulder height",
+        StandDustPolicy.Height(.2f, 1.4f) == DustHeight.Floor && StandDustPolicy.Height(.5f, 1.4f) == DustHeight.Low
+        && StandDustPolicy.Height(.9f, 1.4f) == DustHeight.Table && StandDustPolicy.Height(1.35f, 1.4f) == DustHeight.Chest
+        && StandDustPolicy.Height(1.8f, 1.4f) == DustHeight.Overhead && StandDustPolicy.Height(1.35f, 1.9f) == DustHeight.Table);
+    yield return ("sword reads long and narrow", StandDustPolicy.Shape(.08f, 1.1f, .04f, 2) == DustShape.LongNarrow);
+    yield return ("shield reads broad and flat", StandDustPolicy.Shape(.7f, .7f, .08f, 1.2f) == DustShape.BroadFlat);
+    yield return ("pot reads round", StandDustPolicy.Shape(.42f, .5f, .42f, 1.05f) == DustShape.Round);
+    yield return ("chest reads bulky", StandDustPolicy.Shape(1.2f, .7f, .7f, 2f) == DustShape.Bulky);
+    yield return ("overhead displays use the overhead arc first",
+        StandDustPolicy.Candidates(DustMount.Vertical, DustHeight.Overhead, DustShape.BroadFlat)[0] == DustFamily.OverheadArc);
+    yield return ("wall sword at chest uses short flicks",
+        StandDustPolicy.Candidates(DustMount.Vertical, DustHeight.Chest, DustShape.LongNarrow)[0] == DustFamily.ShortFlicks);
+    yield return ("wall shield at chest uses a vertical wipe",
+        StandDustPolicy.Candidates(DustMount.Vertical, DustHeight.Chest, DustShape.BroadFlat)[0] == DustFamily.VerticalWipe);
+    yield return ("flat item on a table uses a broad sweep",
+        StandDustPolicy.Candidates(DustMount.Horizontal, DustHeight.Table, DustShape.BroadFlat)[0] == DustFamily.BroadSweep);
+    yield return ("round floor pot follows its rim",
+        StandDustPolicy.Candidates(DustMount.Freestanding, DustHeight.Low, DustShape.Round)[0] == DustFamily.RimFollow);
+    var seeds = Enumerable.Range(0, 30).Select(s => StandDustPolicy.Choose(DustMount.Vertical, DustHeight.Chest, DustShape.BroadFlat, s)).ToArray();
+    yield return ("family choice keeps a minority alternative", seeds.Count(f => f == DustFamily.VerticalWipe) == 20 && seeds.Count(f => f == DustFamily.ShortFlicks) == 10);
+    var mounts = new[] { DustMount.Vertical, DustMount.Horizontal, DustMount.Freestanding };
+    var paths = families.SelectMany(f => mounts.SelectMany(m => new[] { false, true }.Select(mirror => StandDustPolicy.Path(f, m, false, mirror)))).ToArray();
+    yield return ("every path starts and ends lifted", paths.All(p => p[0].Lift >= .99f && p[p.Length - 1].Lift >= .9f));
+    yield return ("every path has a working contact stroke", paths.All(p => p.Count(k => k.Lift == 0) >= 2));
+    yield return ("path keys move forward in time", paths.All(p => p.Zip(p.Skip(1), (a, b) => b.Time > a.Time).All(x => x)));
+    yield return ("working durations stay between 2.4 and 3.8 seconds", paths.All(p => StandDustPolicy.WorkingSeconds(p) is >= 2.4f and <= 3.8f));
+    yield return ("face changes only happen while lifted", paths.All(p => p.Zip(p.Skip(1), (a, b) => a.Face == b.Face || a.Lift > .5f && b.Lift > .5f).All(x => x)));
+    yield return ("authored coordinates stay within the normalized frame",
+        paths.All(p => p.All(k => k.Face == DustFace.Rim ? Math.Abs(k.A) <= 1.3f : Math.Abs(k.A) <= 1.25f) && p.All(k => Math.Abs(k.B) <= 1.1f)));
+    var flicks = StandDustPolicy.Path(DustFamily.ShortFlicks, DustMount.Vertical, false, false);
+    var mirrored = StandDustPolicy.Path(DustFamily.ShortFlicks, DustMount.Vertical, false, true);
+    yield return ("mirrored paths reverse across-face motion", flicks.Zip(mirrored, (a, b) => Math.Abs(a.A + b.A) < .0001f && a.B == b.B).All(x => x));
+    yield return ("working strokes are slower than lifted resets", families.All(f =>
+    {
+        var keys = StandDustPolicy.Path(f, DustMount.Freestanding, false, false);
+        var work = keys.Zip(keys.Skip(1), (a, b) => (a, b)).Where(s => s.a.Lift == 0 && s.b.Lift == 0).Select(s => s.b.Time - s.a.Time).DefaultIfEmpty(0).Max();
+        var reset = keys.Zip(keys.Skip(1), (a, b) => (a, b)).Where(s => s.a.Lift > .5f && s.b.Lift > .5f).Select(s => s.b.Time - s.a.Time).DefaultIfEmpty(0).Max();
+        return work > reset;
+    }));
+    yield return ("floor work crouches deepest and overhead leans back",
+        StandDustPolicy.MaxDrop(DustHeight.Floor) > StandDustPolicy.MaxDrop(DustHeight.Low) && StandDustPolicy.Lean(DustHeight.Overhead) < 0);
 }

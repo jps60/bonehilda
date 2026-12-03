@@ -52,6 +52,15 @@ internal sealed class FeatherDust
         return new FeatherDust(maid, dustMaterial);
     }
 
+    internal void Puff(Vector3 origin, Vector3 sideways)
+    {
+        for (var i = 0; i < 4; i++)
+            particles.Emit(new ParticleSystem.EmitParams {
+                position = origin + sideways * ((i - 1.5f) * .022f),
+                velocity = sideways * (.18f + .05f * i) + Vector3.up * (.15f + .05f * (i % 3))
+            }, 1);
+    }
+
     internal void Sweep(long start, float cycles, Vector3 brush, Vector3 surface, Vector3 sideways)
     {
         var turn = Mathf.FloorToInt(2f * cycles + .5f);

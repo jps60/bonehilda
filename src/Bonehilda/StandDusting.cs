@@ -1,0 +1,652 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Jotunn.Entities;
+using UnityEngine;
+
+namespace Bonehilda;
+
+// Geometry gathered once per bout: the displayed model's outer bounds in a frame
+// facing the maid, its classification, and a sampled contact path snapped to the
+// visible silhouette with the duster handle kept outside it.
+internal sealed class StandDustPlan
+{
+    internal const float Rate = 30f, Clearance = .018f, LiftDistance = .075f, HandleLength = .50f;
+    internal Piece Piece = null!;
+    internal string Kind = "", Display = "", Signature = "";
+    internal DustMount Mount;
+    internal DustHeight Height;
+    internal DustShape Shape;
+    internal DustFamily Family;
+    internal Vector3 Center, Right, Normal, Min, Max, StandPoint;
+    internal float Working, Total, FeetY, ShoulderHeight;
+    internal Vector3[] Contact = Array.Empty<Vector3>(), Surface = Array.Empty<Vector3>(), Handle = Array.Empty<Vector3>(), Stroke = Array.Empty<Vector3>();
+    internal float[] Touch = Array.Empty<float>();
+    internal int Snapped, Air, Unsafe, Trimmed;
+    internal bool MeshProbes;
+
+    internal string Describe => $"{Kind} '{Utils.GetPrefabName(Piece.gameObject)}' display={(Display.Length == 0 ? "stand" : Display)} mount={Mount} height={Height} shape={Shape} family={Family} "
+        + $"{(Upright ? "upright " : "")}size={(Max - Min).ToString("F2")} samples={Contact.Length} snapped={Snapped} air={Air} handleUnsafe={Unsafe} trimmedAxes={Trimmed} meshProbes={MeshProbes}";
+
+    internal static StandDustPlan? Build(Piece piece, Vector3 outward, float shoulderHeight, int family, int seed, float feetHint)
+    {
+        if (!piece) return null;
+        var prefab = Utils.GetPrefabName(piece.gameObject);
+        var stand = piece.GetComponent<ItemStand>();
+        var armor = piece.GetComponent<ArmorStand>();
+        var kind = StandDustPolicy.Kind(prefab, stand, armor, piece.GetComponent<PrivateArea>(), piece.GetComponent<Container>());
+        if (kind == null) return null;
+        var plan = new StandDustPlan { Piece = piece, Kind = kind, ShoulderHeight = shoulderHeight };
+        var renderers = DisplayRenderers(piece, stand, armor, out plan.Display, out plan.Signature);
+        if (renderers.Count == 0) return null;
+        plan.Mount = stand ? (stand.m_orientationType == ItemStand.Orientation.Horizontal || prefab.EndsWith("h", StringComparison.Ordinal)
+                ? DustMount.Horizontal : DustMount.Vertical)
+            : kind == "crystal wall" || kind == "adornment" ? DustMount.Vertical : DustMount.Freestanding;
+
+        // Snap the facing to the nearest horizontal axis of the piece so the near
+        // face lines up with walls, plaques and chest fronts.
+        outward.y = 0;
+        if (outward.sqrMagnitude < .0001f) outward = piece.transform.forward;
+        outward.Normalize();
+        var best = -2f; var normal = outward;
+        foreach (var axis in new[] { piece.transform.forward, -piece.transform.forward, piece.transform.right, -piece.transform.right })
+        {
+            var flat = new Vector3(axis.x, 0, axis.z);
+            if (flat.sqrMagnitude < .01f) continue;
+            flat.Normalize();
+            var dot = Vector3.Dot(flat, outward);
+            if (dot > best) { best = dot; normal = flat; }
+        }
+        var points = new List<Vector3>(4096);
+        foreach (var renderer in renderers) Vertices(renderer, points);
+        if (points.Count == 0) return null;
+        plan.Frame(points, normal);
+        var half = plan.Max;
+        // Long displays lying flat (a sword on a horizontal stand) are worked
+        // from their long side, not from the tip.
+        if (plan.Mount != DustMount.Vertical && half.z > 1.6f * half.x)
+        {
+            plan.Frame(points, Vector3.Dot(plan.Right, outward) >= 0 ? plan.Right : -plan.Right);
+            half = plan.Max;
+        }
+        // An item standing upright on a horizontal stand is cleaned on its face.
+        if (plan.Mount == DustMount.Horizontal && half.y > 1.3f * Mathf.Max(half.x, half.z)) { plan.Mount = DustMount.Vertical; plan.Upright = true; }
+        normal = plan.Normal;
+        var roundness = 0f;
+        foreach (var p in points)
+        {
+            var d = p - plan.Center;
+            var x = Vector3.Dot(d, plan.Right) / Mathf.Max(.01f, half.x);
+            var z = Vector3.Dot(d, normal) / Mathf.Max(.01f, half.z);
+            roundness = Mathf.Max(roundness, x * x + z * z);
+        }
+
+        // Stand back from the near face, offset left so the right arm is centred.
+        var height0 = plan.Mount == DustMount.Vertical ? plan.Center.y : Mathf.Min(plan.Center.y + half.y, plan.Center.y + .25f);
+        var guessFeet = Floor(plan.Center + normal * (half.z + .45f), piece, feetHint);
+        plan.Height = StandDustPolicy.Height(height0 - guessFeet, shoulderHeight);
+        plan.Shape = StandDustPolicy.Shape(2 * half.x, 2 * half.y, 2 * half.z, roundness);
+        plan.Family = family >= 0 && family < StandDustPolicy.FamilyCount ? (DustFamily)family
+            : StandDustPolicy.Choose(plan.Mount, plan.Height, plan.Shape, seed);
+        var stand0 = plan.Center + normal * (half.z + StandDustPolicy.Standoff(plan.Height)) - plan.Right * .12f;
+        plan.FeetY = Floor(stand0, piece, guessFeet);
+        plan.StandPoint = new Vector3(stand0.x, plan.FeetY, stand0.z);
+        plan.Height = StandDustPolicy.Height(height0 - plan.FeetY, shoulderHeight);
+
+        var keys = StandDustPolicy.Path(plan.Family, plan.Mount, 2 * half.x < .28f, (seed & 4) != 0);
+        plan.Working = StandDustPolicy.WorkingSeconds(keys);
+        plan.Total = StandDustPolicy.TotalSeconds(keys);
+        using var probes = new DisplayProbes(renderers, piece);
+        plan.MeshProbes = probes.FromMeshes;
+        plan.Sample(keys, probes);
+        return plan;
+    }
+
+    internal bool Upright;
+
+    private void Frame(List<Vector3> points, Vector3 normal)
+    {
+        Normal = normal;
+        Right = Vector3.Cross(Vector3.up, -normal).normalized;
+        Vector3 min = new Vector3(float.MaxValue, float.MaxValue, float.MaxValue), max = -min;
+        foreach (var p in points)
+        {
+            var local = new Vector3(Vector3.Dot(p, Right), p.y, Vector3.Dot(p, normal));
+            min = Vector3.Min(min, local); max = Vector3.Max(max, local);
+        }
+        var mid = (min + max) * .5f;
+        Center = Right * mid.x + Vector3.up * mid.y + normal * mid.z;
+        Min = min - mid; Max = max - mid;
+    }
+
+    // Valheim imports differ in where unit scale lives. Bake once, then pick the
+    // placement whose bounds agree with the renderer's own world bounds.
+    private static bool Geometry(Renderer renderer, out Mesh? mesh, out Matrix4x4 matrix, out bool owned)
+    {
+        mesh = null; owned = false; matrix = renderer.transform.localToWorldMatrix;
+        if (renderer is SkinnedMeshRenderer skin && skin.sharedMesh)
+        {
+            try { mesh = new Mesh(); skin.BakeMesh(mesh); owned = true; }
+            catch { if (mesh) UnityEngine.Object.Destroy(mesh); mesh = null; owned = false; return false; }
+            var unscaled = Matrix4x4.TRS(renderer.transform.position, renderer.transform.rotation, Vector3.one);
+            var world = renderer.bounds;
+            var localBounds = mesh.bounds;
+            float Score(Matrix4x4 m)
+            {
+                var b = Transform(localBounds, m);
+                return Mathf.Abs(Mathf.Log((b.size.magnitude + .001f) / (world.size.magnitude + .001f)))
+                    + (b.center - world.center).magnitude / Mathf.Max(.1f, world.size.magnitude);
+            }
+            if (Score(unscaled) < Score(matrix)) matrix = unscaled;
+            return mesh.vertexCount > 0;
+        }
+        if (renderer.TryGetComponent<MeshFilter>(out var filter) && filter.sharedMesh && filter.sharedMesh.isReadable) mesh = filter.sharedMesh;
+        return mesh != null && mesh.vertexCount > 0;
+    }
+
+    private static Bounds Transform(Bounds local, Matrix4x4 m)
+    {
+        var b = new Bounds(m.MultiplyPoint3x4(local.center), Vector3.zero);
+        for (var c = 0; c < 8; c++)
+            b.Encapsulate(m.MultiplyPoint3x4(local.center + Vector3.Scale(local.extents, new Vector3((c & 1) == 0 ? -1 : 1, (c & 2) == 0 ? -1 : 1, (c & 4) == 0 ? -1 : 1))));
+        return b;
+    }
+
+    private static List<Renderer> DisplayRenderers(Piece piece, ItemStand? stand, ArmorStand? armor, out string display, out string signature)
+    {
+        display = ""; signature = "";
+        IEnumerable<Renderer> source = piece.GetComponentsInChildren<Renderer>();
+        if (stand)
+        {
+            display = stand!.m_currentItemName ?? "";
+            signature = display + "/" + stand.m_visualVariant + "/" + stand.m_orientation;
+            if (stand.m_visualItem)
+            {
+                var item = stand.m_visualItem.GetComponentsInChildren<Renderer>().Where(Usable).ToList();
+                var size = item.Count == 0 ? Vector3.zero : item.Select(r => r.bounds).Aggregate((a, b) => { a.Encapsulate(b); return a; }).size;
+                if (size.magnitude > .08f) source = item;
+            }
+        }
+        if (armor)
+        {
+            display = string.Join("+", armor!.m_slots.Where(s => !string.IsNullOrEmpty(s.m_currentItemName)).Select(s => s.m_currentItemName));
+            signature = display + "/" + armor.m_pose;
+        }
+        var lower = new HashSet<Renderer>();
+        foreach (var group in piece.GetComponentsInChildren<LODGroup>())
+        {
+            var levels = group.GetLODs();
+            for (var i = 1; i < levels.Length; i++) foreach (var r in levels[i].renderers) if (r) lower.Add(r);
+        }
+        return source.Where(r => Usable(r) && !lower.Contains(r)).ToList();
+    }
+
+    private static bool Usable(Renderer r) => r && r.enabled && r.gameObject.activeInHierarchy
+        && (r is MeshRenderer || r is SkinnedMeshRenderer) && !r.name.StartsWith("BH_", StringComparison.Ordinal);
+
+    private static void Vertices(Renderer renderer, List<Vector3> points)
+    {
+        if (Geometry(renderer, out var mesh, out var matrix, out var owned))
+        {
+            var vertices = mesh!.vertices;
+            var stride = Mathf.Max(1, vertices.Length / 3000);
+            for (var i = 0; i < vertices.Length; i += stride) points.Add(matrix.MultiplyPoint3x4(vertices[i]));
+        }
+        else
+        {
+            var b = renderer.bounds;
+            for (var c = 0; c < 8; c++)
+                points.Add(b.center + Vector3.Scale(b.extents, new Vector3((c & 1) == 0 ? -1 : 1, (c & 2) == 0 ? -1 : 1, (c & 4) == 0 ? -1 : 1)));
+        }
+        if (owned && mesh) UnityEngine.Object.Destroy(mesh);
+    }
+    private static float Floor(Vector3 near, Piece target, float fallback)
+    {
+        var hits = Physics.RaycastAll(near + Vector3.up * 1.2f, Vector3.down, 3.5f, RepairGeometry.Solids, QueryTriggerInteraction.Ignore)
+            .Where(h => h.normal.y > .6f && h.collider.GetComponentInParent<Piece>() != target).ToArray();
+        return hits.Length == 0 ? fallback : hits.OrderBy(h => h.distance).First().point.y;
+    }
+
+    private void Sample(DustKey[] keys, DisplayProbes probes)
+    {
+        var count = Mathf.CeilToInt(Working * Rate) + 1;
+        Contact = new Vector3[count]; Surface = new Vector3[count]; Handle = new Vector3[count]; Stroke = new Vector3[count]; Touch = new float[count];
+        var half = Max;
+        // Strokes stay inside a reachable window; large faces are cleaned locally.
+        var hx = Mathf.Min(half.x, .34f); var hy = Mathf.Min(half.y, .40f); var hz = Mathf.Min(half.z, .30f);
+        Trimmed = (hx < half.x ? 1 : 0) + (hy < half.y ? 1 : 0) + (hz < half.z ? 1 : 0);
+        var low = FeetY + ShoulderHeight * (Height == DustHeight.Overhead ? .95f : .45f);
+        var high = FeetY + ShoulderHeight * (Height == DustHeight.Overhead ? 1.45f : 1.12f);
+        var yc = Mathf.Clamp(Mathf.Clamp(Center.y, low, high), Center.y + Min.y + hy, Center.y + Max.y - hy);
+        var depthOffset = new float[count];
+        var normals = new Vector3[count];
+        var shell = new Vector3[count];
+        for (var i = 0; i < count; i++)
+        {
+            var key = StandDustPolicy.Sample(keys, i / Rate);
+            Vector3 p, n;
+            switch (key.Face)
+            {
+                case DustFace.Top:
+                    p = Center + Right * (key.A * hx) + Vector3.up * Max.y + Normal * (Max.z - hz * (1 - key.B));
+                    n = Vector3.up; break;
+                case DustFace.Rim:
+                    var a = Mathf.Max(.04f, half.x); var c = Mathf.Max(.04f, half.z);
+                    var theta = key.A * Mathf.Min(1f, Mathf.Asin(Mathf.Clamp01(.30f / a)) / 1.25f);
+                    p = new Vector3(Center.x, yc + key.B * hy, Center.z) + Right * (Mathf.Sin(theta) * a) + Normal * (Mathf.Cos(theta) * c);
+                    n = (Right * (Mathf.Sin(theta) / a) + Normal * (Mathf.Cos(theta) / c)).normalized; break;
+                default:
+                    p = new Vector3(Center.x, yc + key.B * hy, Center.z) + Right * (key.A * hx) + Normal * Max.z;
+                    if (Height == DustHeight.Overhead) p.y = Mathf.Min(Center.y + Max.y - hy, FeetY + ShoulderHeight * 1.30f) + key.B * hy;
+                    n = Normal; break;
+            }
+            normals[i] = n; shell[i] = p; Touch[i] = 1 - key.Lift;
+            var depth = key.Face == DustFace.Top ? 2 * half.y : key.Face == DustFace.Rim ? Mathf.Max(half.x, half.z) : 2 * half.z;
+            depthOffset[i] = probes.Hit(p + n * .30f, -n, .30f + depth, out var distance) ? .30f - distance : float.NaN;
+        }
+        // Follow the outer limit: a windowed maximum avoids diving into gaps
+        // between a blade and its guard, and keeps the path smooth.
+        for (var i = 0; i < count; i++)
+        {
+            var outer = float.NegativeInfinity;
+            for (var j = Mathf.Max(0, i - 4); j <= Mathf.Min(count - 1, i + 4); j++)
+                if (!float.IsNaN(depthOffset[j])) outer = Mathf.Max(outer, depthOffset[j]);
+            if (float.IsNegativeInfinity(outer)) { outer = 0; if (Touch[i] > .5f) Air++; }
+            else if (Touch[i] > .5f) Snapped++;
+            Surface[i] = shell[i] + normals[i] * Mathf.Min(0, outer);
+            Contact[i] = Surface[i] + normals[i] * (Clearance + LiftDistance * (1 - Touch[i]));
+        }
+        // Aim handles at a relaxed grip below the shoulder, so the hand stays clear of her face.
+        var shoulder = StandPoint + Vector3.up * (ShoulderHeight - (Height == DustHeight.Overhead ? .05f : .30f)) + Right * .20f;
+        for (var i = 0; i < count; i++)
+        {
+            var n = normals[i];
+            var toShoulder = (shoulder - Contact[i]).normalized;
+            var safe = false;
+            foreach (var weight in new[] { .40f, .70f, 1f })
+            {
+                var dir = (toShoulder * (1 - weight) + n * weight).normalized;
+                if (Vector3.Dot(dir, toShoulder) < -.2f) continue;
+                Handle[i] = dir;
+                if (!probes.Hit(Contact[i] + dir * .06f, dir, HandleLength, out _)) { safe = true; break; }
+            }
+            if (!safe)
+            {
+                Unsafe++;
+                Touch[i] = 0;
+                Contact[i] += n * .08f;
+            }
+        }
+        for (var i = 0; i < count; i++)
+        {
+            var d = Contact[Mathf.Min(count - 1, i + 1)] - Contact[Mathf.Max(0, i - 1)];
+            Stroke[i] = Vector3.ProjectOnPlane(d, normals[i]);
+        }
+        normalsCache = normals;
+    }
+
+    private Vector3[] normalsCache = Array.Empty<Vector3>();
+
+    internal void At(float time, out Vector3 contact, out Vector3 normal, out Vector3 handle, out Vector3 stroke, out float touch)
+    {
+        var f = Mathf.Clamp(time * Rate, 0, Contact.Length - 1);
+        var i = Mathf.Min(Contact.Length - 2, Mathf.FloorToInt(f)); var u = f - i;
+        if (Contact.Length < 2) i = 0;
+        var j = Mathf.Min(Contact.Length - 1, i + 1);
+        contact = Vector3.Lerp(Contact[i], Contact[j], u);
+        normal = Vector3.Slerp(normalsCache[i], normalsCache[j], u).normalized;
+        handle = Vector3.Slerp(Handle[i], Handle[j], u).normalized;
+        stroke = Vector3.Lerp(Stroke[i], Stroke[j], u) * Rate * .5f;
+        touch = Mathf.Lerp(Touch[i], Touch[j], u);
+    }
+
+    internal bool Inside(Vector3 world, float margin)
+    {
+        var d = world - Center;
+        var local = new Vector3(Vector3.Dot(d, Right), d.y, Vector3.Dot(d, Normal));
+        return local.x > Min.x + margin && local.x < Max.x - margin && local.y > Min.y + margin && local.y < Max.y - margin
+            && local.z > Min.z + margin && local.z < Max.z - margin;
+    }
+
+    // Temporary mesh colliders for the visible display, disabled and destroyed
+    // before the next physics step; physical colliders are only a fallback.
+    private sealed class DisplayProbes : IDisposable
+    {
+        private readonly List<Collider> faces = new List<Collider>();
+        private readonly List<GameObject> owned = new List<GameObject>();
+        private readonly List<Mesh> meshes = new List<Mesh>();
+        internal bool FromMeshes => owned.Count > 0;
+
+        internal DisplayProbes(List<Renderer> renderers, Piece piece)
+        {
+            foreach (var renderer in renderers)
+            {
+                if (!Geometry(renderer, out var mesh, out var matrix, out var bakedMesh)) continue;
+                if (bakedMesh) meshes.Add(mesh!);
+                var probe = new GameObject("BH_DisplayProbe") { layer = 2, hideFlags = HideFlags.DontSave };
+                probe.transform.position = matrix.MultiplyPoint3x4(Vector3.zero);
+                probe.transform.rotation = matrix.rotation;
+                probe.transform.localScale = matrix.lossyScale;
+                try
+                {
+                    var collider = probe.AddComponent<MeshCollider>(); collider.sharedMesh = mesh;
+                    faces.Add(collider); owned.Add(probe);
+                }
+                catch { UnityEngine.Object.Destroy(probe); }
+            }
+            if (faces.Count == 0) faces.AddRange(piece.GetComponentsInChildren<Collider>().Where(c => c.enabled && !c.isTrigger));
+        }
+
+        internal bool Hit(Vector3 from, Vector3 direction, float length, out float distance)
+        {
+            distance = length; var found = false;
+            var ray = new Ray(from, direction);
+            foreach (var face in faces)
+            {
+                if (!face || !face.enabled || !face.Raycast(ray, out var hit, distance)) continue;
+                distance = hit.distance; found = true;
+            }
+            return found;
+        }
+
+        public void Dispose()
+        {
+            foreach (var probe in owned) { probe.GetComponent<Collider>().enabled = false; UnityEngine.Object.Destroy(probe); }
+            foreach (var mesh in meshes) UnityEngine.Object.Destroy(mesh);
+        }
+    }
+}
+
+// Manual review draft. Approach, pose and restore only; it never changes
+// displayed items, containers, ward or lamp state, ownership, damage or buffs.
+internal sealed class StandDustDraft : MonoBehaviour
+{
+    internal const string StartKey = "BH_standDustStart", TargetKey = "BH_standDustTarget", NormalKey = "BH_standDustNormal",
+        FamilyKey = "BH_standDustFamily", SeedKey = "BH_standDustSeed";
+    private Maid maid = null!;
+    private ZNetView view = null!;
+    private FeatherDuster duster = null!;
+    private Transform spine = null!, head = null!, shoulder = null!, elbow = null!, hand = null!;
+    private Transform freeArm = null!, freeElbow = null!, freeHand = null!, freeThigh = null!, freeKnee = null!;
+    private DustingStance stance = null!;
+    private Quaternion spineRest, headRest, shoulderRest, elbowRest, handRest, freeArmRest, freeElbowRest, freeHandRest;
+    private bool posed, lent;
+    private StandDustPlan? plan;
+    private long planStart;
+    private float lastTouch, signatureCheck;
+    private Piece? pending;
+    private StandDustPlan? pendingPlan;
+    private float pendingDeadline, arrived;
+    internal float ContactError { get; private set; }
+    internal int HandleInside { get; private set; }
+    internal StandDustPlan? Plan => plan;
+    internal static string LastDiagnostic = "";
+
+    internal bool Busy => pending || Running;
+    private bool Running
+    {
+        get
+        {
+            if (!view || !view.IsValid() || !ZNet.instance) return false;
+            var start = view.GetZDO().GetLong(StartKey);
+            return start != 0 && (ZNet.instance.GetTime().Ticks - start) < 9 * TimeSpan.TicksPerSecond;
+        }
+    }
+
+    private bool CanRun => maid.AvailableForSocial && SessionSupport.Active && !maid.GetComponent<Character>().IsDead()
+        && !maid.GetComponent<MaidSeating>().Attached && view.GetZDO().GetString("BH_idleEmote").Length == 0
+        && GetComponent<RugSweepDraft>()?.HoldIdle != true
+        && (view.GetZDO().GetLong(FeatherDuster.StartKey) == 0
+            || (ZNet.instance.GetTime().Ticks - view.GetZDO().GetLong(FeatherDuster.StartKey)) / (double)TimeSpan.TicksPerSecond >= FeatherDuster.Seconds);
+
+    private void Start()
+    {
+        maid = GetComponent<Maid>(); view = GetComponent<ZNetView>(); duster = GetComponent<FeatherDuster>();
+        var animator = GetComponentInChildren<Animator>();
+        spine = animator.GetBoneTransform(HumanBodyBones.Spine); head = animator.GetBoneTransform(HumanBodyBones.Head);
+        shoulder = animator.GetBoneTransform(HumanBodyBones.RightUpperArm); elbow = animator.GetBoneTransform(HumanBodyBones.RightLowerArm);
+        hand = animator.GetBoneTransform(HumanBodyBones.RightHand);
+        freeArm = animator.GetBoneTransform(HumanBodyBones.LeftUpperArm); freeElbow = animator.GetBoneTransform(HumanBodyBones.LeftLowerArm);
+        freeHand = animator.GetBoneTransform(HumanBodyBones.LeftHand); freeThigh = animator.GetBoneTransform(HumanBodyBones.LeftUpperLeg);
+        freeKnee = animator.GetBoneTransform(HumanBodyBones.LeftLowerLeg);
+        stance = new DustingStance(animator);
+    }
+
+    internal float ShoulderHeight => shoulder ? shoulder.position.y - transform.position.y : 1.3f;
+
+    internal StandDustPlan? Preview(Piece piece, int family, int seed)
+        => StandDustPlan.Build(piece, transform.position - piece.transform.position, ShoulderHeight, family, seed, transform.position.y);
+
+    // Owner request: walk to the planned stance, face the display, then start.
+    internal StandDustPlan? Request(Piece piece, int family)
+    {
+        if (!view.IsOwner() || !CanRun || Busy) return null;
+        var seed = UnityEngine.Random.Range(0, 1 << 20);
+        var built = Preview(piece, family, seed);
+        if (built == null) return null;
+        pending = piece; pendingPlan = built; pendingDeadline = Time.time + 15f; arrived = 0;
+        var data = view.GetZDO();
+        data.Set(FamilyKey, (int)built.Family); data.Set(SeedKey, seed); data.Set(NormalKey, built.Normal);
+        return built;
+    }
+
+    // Start immediately from the current spot (review captures and tests).
+    internal bool BeginNow(Piece piece, StandDustPlan built, int seed)
+    {
+        if (!view.IsOwner()) return false;
+        var data = view.GetZDO();
+        data.Set(ShooGesture.StartKey, 0L);
+        data.Set(FamilyKey, (int)built.Family); data.Set(SeedKey, seed); data.Set(NormalKey, built.Normal);
+        data.Set(TargetKey, piece.GetComponent<ZNetView>().GetZDO().m_uid);
+        data.Set(StartKey, ZNet.instance.GetTime().Ticks);
+        plan = built; planStart = data.GetLong(StartKey);
+        LastDiagnostic = built.Describe;
+        return true;
+    }
+
+    internal void Cancel(string reason)
+    {
+        if (pending || Running) Plugin.Instance.LogInfo("Stand dusting draft stopped: " + reason);
+        pending = null; pendingPlan = null;
+        if (view && view.IsValid() && view.IsOwner() && view.GetZDO().GetLong(StartKey) != 0) view.GetZDO().Set(StartKey, 0L);
+    }
+
+    // Called from the maid's idle tick on the owner. True while this draft holds idle.
+    internal bool Hold(MonsterAI ai, float delta)
+    {
+        if (!view || !view.IsValid() || !view.IsOwner()) return false;
+        if (Running)
+        {
+            maid.StopNavigation(); ai.StopMoving();
+            if (plan != null) ai.LookAt(plan.Center);
+            return true;
+        }
+        if (!pending) { pending = null; return false; }
+        if (Time.time > pendingDeadline || !CanRun || pendingPlan == null) { Cancel("approach timed out or interrupted"); return false; }
+        var target = pendingPlan.StandPoint;
+        var flat = target - transform.position; flat.y = 0;
+        if (flat.magnitude > .22f && arrived == 0)
+        {
+            maid.Navigate(target, delta, .1f, flat.magnitude < 2f);
+            return true;
+        }
+        if (arrived == 0) arrived = Time.time;
+        maid.StopNavigation(); ai.StopMoving(); ai.LookAt(pendingPlan.Center);
+        var facing = Vector3.Angle(new Vector3(transform.forward.x, 0, transform.forward.z), -pendingPlan.Normal);
+        if (facing > 14f && Time.time - arrived < 1.6f) return true;
+        // Re-plan from where she actually stopped; keep the chosen family.
+        var seed = view.GetZDO().GetInt(SeedKey);
+        var built = StandDustPlan.Build(pending!, pendingPlan.Normal, ShoulderHeight, (int)pendingPlan.Family, seed, transform.position.y) ?? pendingPlan;
+        var piece = pending!;
+        pending = null; pendingPlan = null;
+        BeginNow(piece, built, seed);
+        WorkSounds.IdleVoice(maid, .6f);
+        return true;
+    }
+
+    private void Update() => Restore();
+    private void OnDisable() { Restore(); ReturnTool(); }
+
+    private void Restore()
+    {
+        if (!posed) return;
+        stance.Restore();
+        spine.localRotation = spineRest; head.localRotation = headRest;
+        shoulder.localRotation = shoulderRest; elbow.localRotation = elbowRest; hand.localRotation = handRest;
+        freeArm.localRotation = freeArmRest; freeElbow.localRotation = freeElbowRest; freeHand.localRotation = freeHandRest;
+        duster.Grip?.Restore();
+        posed = false;
+    }
+
+    private void ReturnTool()
+    {
+        if (!lent || !duster) return;
+        duster.Lent = false; lent = false;
+    }
+
+    private void LateUpdate()
+    {
+        if (!view || !view.IsValid() || !ZNet.instance || !spine) return;
+        var data = view.GetZDO();
+        if (pending && view.IsOwner() && !CanRun) Cancel("interrupted before starting");
+        var start = data.GetLong(StartKey);
+        if (start == 0) { ReturnTool(); return; }
+        var elapsed = (float)((ZNet.instance.GetTime().Ticks - start) / (double)TimeSpan.TicksPerSecond);
+        if (plan == null || planStart != start)
+        {
+            plan = null; planStart = start;
+            var obj = ZNetScene.instance ? ZNetScene.instance.FindInstance(data.GetZDOID(TargetKey)) : null;
+            var piece = obj ? obj!.GetComponent<Piece>() : null;
+            var normal = data.GetVec3(NormalKey, transform.forward * -1f);
+            if (piece) plan = StandDustPlan.Build(piece!, normal, ShoulderHeight, data.GetInt(FamilyKey), data.GetInt(SeedKey), transform.position.y);
+            if (plan == null) { if (view.IsOwner()) Cancel("target unavailable"); ReturnTool(); return; }
+        }
+        if (elapsed < 0 || elapsed >= plan.Total)
+        {
+            ReturnTool();
+            if (view.IsOwner() && elapsed >= plan.Total) data.Set(StartKey, 0L);
+            return;
+        }
+        if (!plan.Piece || !CanRun) { if (view.IsOwner()) Cancel("target removed or maid busy"); ReturnTool(); return; }
+        if (Time.time > signatureCheck)
+        {
+            signatureCheck = Time.time + .5f;
+            var stand = plan.Piece.GetComponent<ItemStand>(); var armor = plan.Piece.GetComponent<ArmorStand>();
+            var now = stand ? (stand!.m_currentItemName ?? "") + "/" + stand.m_visualVariant + "/" + stand.m_orientation
+                : armor ? string.Join("+", armor!.m_slots.Where(s => !string.IsNullOrEmpty(s.m_currentItemName)).Select(s => s.m_currentItemName)) + "/" + armor.m_pose : "";
+            if (now != plan.Signature) { if (view.IsOwner()) Cancel("displayed item changed"); ReturnTool(); return; }
+        }
+        Pose(plan, elapsed);
+    }
+
+    private void Pose(StandDustPlan plan, float elapsed)
+    {
+        var tool = duster.Tool; var plume = duster.Plume; var grip = duster.Grip;
+        if (!tool || !plume || grip == null) return;
+        if (!lent)
+        {
+            duster.Lent = true; lent = true;
+            tool!.SetParent(grip.Socket, true); tool.localPosition = Vector3.zero; tool.localRotation = Quaternion.identity;
+        }
+        var blend = Mathf.SmoothStep(0, 1, Mathf.Clamp01(Mathf.Min(elapsed / StandDustPolicy.Settle, (plan.Total - elapsed) / StandDustPolicy.Recover)));
+        plan.At(elapsed - StandDustPolicy.Settle, out var contact, out var normal, out var handleDir, out var stroke, out var touch);
+        // Lift clear of the display while the arm blends in and out.
+        contact += normal * (.10f * (1 - blend));
+
+        spineRest = spine.localRotation; headRest = head.localRotation;
+        shoulderRest = shoulder.localRotation; elbowRest = elbow.localRotation; handRest = hand.localRotation;
+        freeArmRest = freeArm.localRotation; freeElbowRest = freeElbow.localRotation; freeHandRest = freeHand.localRotation;
+        posed = true;
+
+        var forward = transform.forward; var right = transform.right;
+        var flat = Vector3.ProjectOnPlane(contact - spine.position, Vector3.up);
+        var yaw = Mathf.Clamp(Vector3.SignedAngle(forward, flat, Vector3.up), -24f, 24f) * .55f;
+        var lean = StandDustPolicy.Lean(plan.Height);
+        var torso = Quaternion.AngleAxis(yaw * blend, Vector3.up) * Quaternion.AngleAxis(lean * blend, right);
+        spine.rotation = torso * spine.rotation;
+
+        var armSpan = Vector3.Distance(shoulder.position, elbow.position) + Vector3.Distance(elbow.position, hand.position);
+        var legLength = Vector3.Distance(freeThigh.position, freeKnee.position) * 2f;
+        var need = shoulder.position.y - contact.y - .80f * armSpan - .22f;
+        var minDrop = plan.Height == DustHeight.Floor ? .18f * legLength : .015f;
+        var drop = Mathf.Clamp(need, minDrop, Mathf.Max(minDrop, StandDustPolicy.MaxDrop(plan.Height) * legLength));
+        var advance = plan.Height <= DustHeight.Low ? .10f : .05f;
+        stance.Shift((forward * advance - Vector3.up * drop) * blend, forward, right);
+
+        var gaze = contact - head.position;
+        var nod = Quaternion.FromToRotation(torso * forward, gaze);
+        head.rotation = Quaternion.RotateTowards(Quaternion.identity, nod, (plan.Height == DustHeight.Overhead ? 34f : 28f) * blend) * head.rotation;
+
+        // Spare hand: on the knee for floor work, otherwise against the apron.
+        var width = Vector3.Distance(freeArm.position, shoulder.position);
+        var rest = plan.Height == DustHeight.Floor
+            ? freeKnee.position + Vector3.up * .06f + forward * .04f - right * .02f
+            : freeThigh.position + width * (-right * .48f + forward * .38f - Vector3.up * .15f);
+        DustingStance.Reach(freeArm, freeElbow, freeHand.position, rest, -right - forward * .45f, blend);
+
+        // Right arm: orient the duster along the planned handle direction, then
+        // place the wrist so the outermost feathers meet the contact point.
+        duster.Grip!.CloseFingers();
+        var pointing = -handleDir;
+        var upHint = Mathf.Abs(Vector3.Dot(pointing, Vector3.up)) > .85f ? -forward : Vector3.up;
+        hand.rotation = Quaternion.LookRotation(pointing, upHint) * Quaternion.Inverse(Quaternion.LookRotation(tool!.up, grip.Dorsal)) * hand.rotation;
+        var desired = hand.rotation;
+        var feathers = DusterPlume.Extreme(tool, plume!, -normal);
+        var goal = contact - normal * (.006f * touch);
+        var wrist = goal - (feathers - hand.position);
+        var pole = plan.Height == DustHeight.Overhead ? right * .85f - forward * .25f - Vector3.up * .25f
+            : right * .92f - Vector3.up * .36f - forward * .46f;
+        DustingStance.Reach(shoulder, elbow, hand.position, wrist, pole, 1f);
+        hand.rotation = desired;
+        feathers = DusterPlume.Extreme(tool, plume!, -normal);
+        ContactError = touch > .5f ? Vector3.Distance(feathers, goal) : 0f;
+        var speed = Mathf.Clamp(stroke.magnitude * 2f, 0, 1.2f);
+        DusterPlume.Bend(plume!, tool, stroke.sqrMagnitude > .0001f ? stroke.normalized : Vector3.zero, speed, touch, blend);
+
+        // Conservative clipping metric: handle points inside the display bounds.
+        var inside = 0;
+        for (var k = 0; k <= 5; k++) if (plan.Inside(tool.TransformPoint(Vector3.up * (.04f * k)), .01f)) inside++;
+        HandleInside = inside;
+
+        shoulder.localRotation = Quaternion.Slerp(shoulderRest, shoulder.localRotation, blend);
+        elbow.localRotation = Quaternion.Slerp(elbowRest, elbow.localRotation, blend);
+        hand.localRotation = Quaternion.Slerp(handRest, hand.localRotation, blend);
+
+        if (lastTouch > .5f && touch <= .5f && stroke.sqrMagnitude > .0001f) duster.Dust?.Puff(feathers, stroke.normalized);
+        lastTouch = touch;
+    }
+}
+
+internal sealed class StandDustCommand : ConsoleCommand
+{
+    private static readonly string[] Names = { "flicks", "broad", "rim", "wipe", "overhead" };
+    public override string Name => "bonehilda_dust";
+    public override string Help => "Review stand/decoration dusting: auto|flicks|broad|rim|wipe|overhead [plan]. Look at (or stand near) an item stand, armor stand, pot, lava lantern, asksvin skeleton, ward, treasure chest or crystal wall within 6 m of a free owned maid. 'plan' prints the classification without moving her.";
+    public override void Run(string[] args)
+    {
+        var player = Player.m_localPlayer;
+        if (!player) return;
+        var name = args.Length == 0 ? "auto" : args[0].ToLowerInvariant();
+        var family = name == "auto" || name == "plan" ? -1 : Array.IndexOf(Names, name);
+        if (family < 0 && name != "auto" && name != "plan") { Console.instance.Print(Help); return; }
+        var planOnly = args.Any(a => a.Equals("plan", StringComparison.OrdinalIgnoreCase));
+        var maid = Maid.Loaded.Where(m => m && m.View.IsValid() && m.View.IsOwner() && m.AvailableForSocial
+            && (m.transform.position - player.transform.position).sqrMagnitude < 144f)
+            .OrderBy(m => (m.transform.position - player.transform.position).sqrMagnitude).FirstOrDefault();
+        if (!maid) { Console.instance.Print("No nearby free owned maid (12 m)."); return; }
+        bool Eligible(Piece p) => p && p.IsPlacedByPlayer() && !p.GetComponent<Coffin>() && p.GetComponent<ZNetView>() && p.GetComponent<ZNetView>().IsValid()
+            && StandDustPolicy.Kind(Utils.GetPrefabName(p.gameObject), p.GetComponent<ItemStand>(), p.GetComponent<ArmorStand>(), p.GetComponent<PrivateArea>(), p.GetComponent<Container>()) != null
+            && (!p.GetComponent<Container>() || !p.GetComponent<Container>().IsInUse())
+            && Maid.Allowed(p.transform.position, p.GetCreator()) && (p.transform.position - maid.transform.position).sqrMagnitude < 36f;
+        var hover = player.GetHoverObject() ? player.GetHoverObject().GetComponentInParent<Piece>() : null;
+        var target = hover && Eligible(hover!) ? hover : UnityEngine.Object.FindObjectsOfType<Piece>().Where(Eligible)
+            .OrderBy(p => (p.transform.position - player.transform.position).sqrMagnitude).FirstOrDefault();
+        if (!target) { Console.instance.Print("No eligible player-built display within 6 m of the maid."); return; }
+        var dust = maid.GetComponent<StandDustDraft>();
+        var built = planOnly ? dust.Preview(target!, family, UnityEngine.Random.Range(0, 1 << 20)) : dust.Request(target!, family);
+        if (built == null) { Console.instance.Print("Dusting draft unavailable: she may be busy, or the display has no visible geometry."); return; }
+        StandDustDraft.LastDiagnostic = built.Describe;
+        Plugin.Instance.LogInfo("Stand dusting draft: " + built.Describe);
+        Console.instance.Print((planOnly ? "Plan: " : "Dusting draft: ") + built.Describe);
+    }
+}

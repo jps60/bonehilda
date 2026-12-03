@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.42
+
+- Draft branch only: stand and decoration dusting is playable in game through `bonehilda_dust`. Five reusable families (short flicks, broad sweep, rim follow, vertical wipe, overhead arc) are adapted per target from the displayed model's measured bounds, mount (vertical/horizontal stand, freestanding), shoulder-relative height band and shape.
+- Covers item stands (both orientations; floor, low, table, chest and over-head heights), armor stands with equipment, pots, lava lanterns, Asksvin skeletons, wards, Raven/Wolf/Wood Dragon adornments, treasure chests and crystal walls.
+- Contact paths follow the visible mesh's outer limit with feather clearance; handles are ray-tested against the display and tilted or lifted rather than clipped. Floor work crouches, overhead work leans back. Swapped items, removed targets, real work and dismissal cancel and restore the pose.
+- Native two-angle captures of 15 staged displays with contact-error/handle-clearance measurements (`docs/animation-drafts/dust-review.html`). Automatic dusting does not yet pick these targets; that awaits visual review. Shoo gestures and Kvastur sweeps are unchanged from 0.4.41.
 ## 0.4.41
 
 - Follow the original housekeeping PR's development process: authored runtime beats, fitted grip/IK, native two-angle captures and measured grip residuals. Add the reproducible private capture routine and native video review player.

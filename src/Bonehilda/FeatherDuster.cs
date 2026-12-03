@@ -14,6 +14,12 @@ internal sealed class FeatherDuster : MonoBehaviour
     private const float Settle = .42f;
     internal const float Seconds = Settle + DustingRoutine.WorkingSeconds + .40f;
     internal bool IsPosed => posed;
+    // Lent to a draft component that poses the same prop; skip belt/socket handling.
+    internal bool Lent { get; set; }
+    internal Transform? Tool => tool;
+    internal Transform? Plume => plume;
+    internal DusterGrip? Grip => grip;
+    internal FeatherDust? Dust => dust;
     // A deliberate reach, a short turn, then a quicker gathering stroke.
     private static readonly AnimationCurve Travel = new AnimationCurve(
         new Keyframe(0f, 0f, 0f, 0f), new Keyframe(.26f, .49f, 2.6f, 2.6f),
@@ -83,7 +89,7 @@ internal sealed class FeatherDuster : MonoBehaviour
     private void LateUpdate()
     {
         if (stance == null || plume == null || grip == null || spine == null || tool == null || belt == null || shoulder == null || elbow == null || hand == null
-            || view == null || !view.IsValid() || !ZNet.instance) return;
+            || view == null || !view.IsValid() || !ZNet.instance || Lent) return;
         var data = view.GetZDO();
         var start = data.GetLong(StartKey);
         var elapsed = (float)((ZNet.instance.GetTime().Ticks - start) / (double)TimeSpan.TicksPerSecond);

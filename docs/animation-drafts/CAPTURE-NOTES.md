@@ -21,3 +21,17 @@ powershell -NoProfile -ExecutionPolicy Bypass -File docs/animation-drafts/encode
 ```
 
 This generates six silent MP4s, preserves the CSV and rebuilds the self-contained `native-review.html` player. `ShooAnimationRuntimeChecks.cs` separately verifies arm masks, lower-body preservation, restoration, dismissal, native prop safety and stature fitting. These structural checks complement the visual review.
+
+# Native review: 0.4.42 stand and decoration dusting
+
+`dust-review.html` holds 15 muted two-angle recordings: a profile from her right, and a three-quarter view from behind-left. `tests/StandDustCapture.cs` staged real pieces and real equipment in the isolated probe, placed the zero-star maid at the planned stance and played the production `StandDustDraft` code at 12 fps. `captures/dust-plans.txt` lists each classification; `captures/dust-measurements.csv` lists per-frame touch, feather-to-goal error and handle points inside the display bounds.
+
+Structural checks in the same run passed. The pose is applied and every body bone restored. A finished bout returns the duster to its belt loop. Dismissal cancels. Swapping the displayed item cancels the stale trajectory.
+
+The probe confirmed the installed prefab names: wards `guard_stone` and `dverger_guardstone`; adornments `darkwood_raven`, `darkwood_wolf` and `wood_dragon1`. The installed `ItemStand`/`ArmorStand` store hashed item names, so the draft reads `m_currentItemName`.
+
+Three passes. The first showed the maid crowding chest-height displays and the handle folding over her shoulder. Skinned armor and lantern meshes were mis-scaled, so the feathers floated. Rim arcs overreached on wide pieces, and swords lying flat were worked from the tip. The fixes: stance distance by height band, bake-matrix selection checked against renderer bounds, reach-limited rim arcs, long-side framing, handles aimed at a relaxed grip below the shoulder, and overhead targets capped at reachable height.
+
+Final pass, feather-to-goal error while touching (median / max). Wall sword, wall shield, overhead wall shield, horizontal shield, horizontal sword and head-height helmet: **≤ 2.1 cm max** (0 median). Floor axe 0.7 / 7 cm. Ward 0 / 4 cm. Pot 0 / 16 cm at the far end of the rim arc. Crystal wall 2.6 / 19 cm. Lava lantern 4.5 / 20 cm. Asksvin skeleton 0 / 54 cm (huge outline). Armor stand 9.6 / 22 cm. Treasure chest 13.9 / 29 cm. Raven adornment 18.8 / 77 cm.
+
+**Needs your review / not yet good:** armor stand reach and handle-in-bounds frames (26, partly the box metric around the cape); treasure chest (the duster is hidden by her shin in the profile; the open lid and contents are native to the piece, which she never opens); the raven adornment, which projects far from the wall and sits above comfortable reach; crystal-wall crouch depth; wrist twist when the handle tilts steeply; all three tiers; and audio. The handle metric is a conservative bounding box, not mesh clipping.

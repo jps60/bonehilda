@@ -19,7 +19,7 @@ namespace Bonehilda;
 public sealed class Plugin : BaseUnityPlugin
 {
     public const string Guid = "com.bonehilda.valheim";
-    public const string Version = "0.4.41";
+    public const string Version = "0.4.42";
     internal const string CoffinPrefab = "BH_Coffin";
     internal const string MaidPrefab = "BH_Bonehilda";
     internal static Plugin Instance = null!;
@@ -127,6 +127,7 @@ public sealed class Plugin : BaseUnityPlugin
         CommandManager.Instance.AddConsoleCommand(new ActivityCommand());
         CommandManager.Instance.AddConsoleCommand(new ShooDraftCommand());
         CommandManager.Instance.AddConsoleCommand(new RugSweepDraftCommand());
+        CommandManager.Instance.AddConsoleCommand(new StandDustCommand());
         harmony = new Harmony(Guid);
         harmony.PatchAll();
         PrefabManager.OnVanillaPrefabsAvailable += Register;
@@ -165,6 +166,7 @@ public sealed class Plugin : BaseUnityPlugin
             prefab.AddComponent<FeatherDuster>();
             prefab.AddComponent<ShooGesture>();
             prefab.AddComponent<RugSweepDraft>();
+        prefab.AddComponent<StandDustDraft>();
             prefab.AddComponent<MaidSeating>();
             var drops = prefab.GetComponent<CharacterDrop>();
             if (drops) drops.m_drops.Clear();

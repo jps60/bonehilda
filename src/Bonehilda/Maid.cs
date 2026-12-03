@@ -23,7 +23,7 @@ public sealed class Maid : MonoBehaviour
     internal bool CanShooGesture => View && View.IsValid() && SessionSupport.Active && !retiring && !OffDuty
         && !InCoffinPassage(View.GetZDO()) && phase == WorkPhase.None && !audienceActive
         && !character.IsDead() && !GetComponent<MaidSeating>().Attached && !idle.GroundResting
-        && GetComponent<RugSweepDraft>()?.HoldIdle != true
+        && GetComponent<RugSweepDraft>()?.HoldIdle != true && GetComponent<StandDustDraft>()?.Busy != true
         && View.GetZDO().GetString("BH_idleEmote").Length == 0
         && (View.GetZDO().GetLong(FeatherDuster.StartKey) == 0
             || (ZNet.instance.GetTime().Ticks - View.GetZDO().GetLong(FeatherDuster.StartKey)) / (double)TimeSpan.TicksPerSecond >= FeatherDuster.Seconds);
@@ -485,6 +485,7 @@ public sealed class Maid : MonoBehaviour
     {
         SetPace(MovementPace.Idle);
         if (GetComponent<RugSweepDraft>().HoldIdle) { idle.Cancel(this); StopNavigation(); ai.StopMoving(); return; }
+        if (GetComponent<StandDustDraft>().Hold(ai, delta)) { idle.Cancel(this); return; }
         if (Plugin.Wander.Value)
         {
             ai.m_randomMoveRange = MaintenancePolicy.WanderRange(Plugin.WanderRadius.Value, Plugin.Radius.Value);
