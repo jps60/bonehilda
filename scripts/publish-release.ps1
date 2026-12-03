@@ -29,8 +29,16 @@ if ($env:GITHUB_ACTIONS -eq 'true' -and $env:GITHUB_TOKEN) {
     if ($env:GITHUB_REPOSITORY -cne 'jps60/bonehilda') { throw 'Unexpected CI repository.' }
     $credentialFields.password = $env:GITHUB_TOKEN
 } else {
-    $credentialResult = "protocol=https`nhost=github.com`n`n" | git -c credential.interactive=never credential fill 2>$null
-    if ($LASTEXITCODE -ne 0) { throw 'GitHub authentication is unavailable.' }
+    # Write LF-only stdin directly; Windows PowerShell's native pipe can mangle
+    # the request so git reports a missing protocol field.
+    $start = New-Object Diagnostics.ProcessStartInfo 'git', '-c credential.interactive=never credential fill'
+    $start.UseShellExecute = $false; $start.RedirectStandardInput = $true; $start.RedirectStandardOutput = $true; $start.RedirectStandardError = $true
+    $start.StandardOutputEncoding = New-Object Text.UTF8Encoding($false)
+    $credentialProcess = [Diagnostics.Process]::Start($start)
+    $credentialProcess.StandardInput.Write("protocol=https`nhost=github.com`n`n"); $credentialProcess.StandardInput.Close()
+    $credentialResult = $credentialProcess.StandardOutput.ReadToEnd() -split "`r?`n"
+    $credentialProcess.WaitForExit()
+    if ($credentialProcess.ExitCode -ne 0) { throw 'GitHub authentication is unavailable.' }
     foreach ($line in $credentialResult) {
         if ($line -match '^([^=]+)=(.*)$') { $credentialFields[$matches[1]] = $matches[2] }
     }
