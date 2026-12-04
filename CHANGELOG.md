@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.4.47
+
+- Stand dusting keeps going: when a pass ends she may carry straight on with another on the same display instead of stowing the duster. The chance is 60% after the first pass, 33% after the second and 18% after the third, with at most four passes. Later passes run the other way, use a stroke for the same face, and are joined by a lifted move.
+- Each stroke family is matched to the display: the zone the feather tip sweeps while touching is laid on the display and scored by how much of it rides real surface, and how little the stroke had to shrink to fit. She picks among the strokes that fit nearly as well as the best one.
+- Which strokes she uses is now limited to the ones her posture performs cleanly at that mount, height and size. Every stroke was run on every review display; combinations that brought her hand or elbow into her body are left out:
+  - the rim arc on items lying on a stand and around small outlines;
+  - flicks across a broad wall face or a wide freestanding front below chest height;
+  - the front wipe on items lying flat and on wide round bodies below chest height;
+  - the top sweep at chest height;
+  - the overhead arc on freestanding carvings.
+- Many newer items keep their mesh only on the graphics card. The plan now reads it back once per mesh, so their real surface is dusted instead of the stand's collider. This affected more than half of the items a stand accepts.
+- Where the wrist would come close to her face (high strokes on a tall display), the duster swings out to her right and down about the feathers.
+- A sudden change in surface depth (a carving's near side giving way to a deeper section) becomes a short ramp, resolved outward.
+- Work nearly straight above her shoulder no longer flips the direction of her step and lean from one frame to the next.
+- Multiplayer: other clients rebuild the bout from the owner's approach direction and shoulder height. Before, a reframed display (the Raven adornment) or a display near the edge of a height band could play a different motion for them.
+- Review tools: a survey stages every hammer piece and every stand item at several heights and scores each stroke on it (`docs/animation-drafts/dust-survey.html`). Recordings now check that a rebuilt plan matches the owner's, and can run every allowed stroke on each display.
+
 ## 0.4.46
 
 - Stand dusting reach fit: when the work is beyond a comfortable arm's length, she shifts her weight toward it and bends from the waist instead of locking her arm short of the display.

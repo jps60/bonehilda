@@ -108,6 +108,142 @@ internal static class StandDustPolicy
         return options[(seed & 0x7fffffff) % 3 == 2 ? 1 : 0];
     }
 
+    // Which face a family works. The matcher and the pass chain need it: passes
+    // are only chained on the same face, since switching faces mid-air jumps.
+    internal static DustFace FaceOf(DustFamily family, DustMount mount) => family switch
+    {
+        DustFamily.BroadSweep => DustFace.Top,
+        DustFamily.RimFollow => DustFace.Rim,
+        DustFamily.ShortFlicks => mount == DustMount.Horizontal ? DustFace.Top : DustFace.Front,
+        _ => DustFace.Front
+    };
+
+    // Families her posture performs cleanly here. The tip-zone match only says a
+    // stroke fits the display's surface; these rules come from running every
+    // family on every review display and keeping the ones that stay out of her
+    // body (CAPTURE-NOTES, 0.4.47). halfWidth is the half width across her view,
+    // radius the larger horizontal half size.
+    internal static bool Allowed(DustFamily family, DustMount mount, DustHeight height, DustShape shape, bool wall, float halfWidth, float radius)
+    {
+        if (height == DustHeight.Overhead)
+            // The arc's stem crossed a freestanding carving's body.
+            return family == DustFamily.ShortFlicks || family == DustFamily.OverheadArc && mount != DustMount.Freestanding;
+        if (family == DustFamily.OverheadArc) return false;
+        // Faces on a wall: across-face flicks on a broad face pulled the hand into
+        // her chest; a long narrow face is flicked top to bottom instead.
+        if (wall) return family == DustFamily.VerticalWipe || family == DustFamily.ShortFlicks && shape == DustShape.LongNarrow;
+        // Items lying on a stand: the rim arc and the front wipe folded the hand
+        // into her torso.
+        if (mount == DustMount.Horizontal) return family == DustFamily.ShortFlicks || family == DustFamily.BroadSweep;
+        // Items standing upright on a stand: everything but the rim arc.
+        if (mount == DustMount.Vertical) return family != DustFamily.RimFollow;
+        switch (family)
+        {
+            // A chest-height top is out of reach.
+            case DustFamily.BroadSweep: return height <= DustHeight.Table;
+            // Around a small outline the arc wraps back into her body.
+            case DustFamily.RimFollow: return radius >= .30f;
+            // Flicks across a wide front below chest height fold the elbow into her ribs.
+            case DustFamily.ShortFlicks: return height >= DustHeight.Chest || halfWidth < .30f;
+            // A front wipe slides off a wide round body below chest height.
+            case DustFamily.VerticalWipe: return shape != DustShape.Round || height >= DustHeight.Chest || halfWidth < .30f;
+            default: return false;
+        }
+    }
+
+    // Match coefficients below this are a poor fit; the best allowed family still
+    // runs if nothing reaches it.
+    internal const float MinMatch = .45f;
+    // The shape table's first choice gets a small bonus, so a near tie keeps the
+    // reviewed default.
+    internal const float PreferredBonus = .08f;
+
+    // Deterministic [0, 1) from the bout seed, so every client derives the same chain.
+    internal static float Hash(int seed, int salt)
+    {
+        unchecked
+        {
+            var h = (uint)seed * 2654435761u ^ (uint)salt * 2246822519u;
+            h ^= h >> 15; h *= 2246822519u; h ^= h >> 13; h *= 3266489917u; h ^= h >> 16;
+            return (h & 0xffffff) / 16777216f;
+        }
+    }
+
+    // Picks a family weighted by its match coefficient, among allowed families
+    // that fit nearly as well as the best. A negative score marks a disallowed
+    // family. With a face given, only that face's families count, and -1 comes
+    // back when none is allowed.
+    internal static DustFamily Pick(float[] scores, DustMount mount, DustHeight height, DustShape shape, int seed, int salt, DustFace? face = null)
+    {
+        var preferred = Candidates(mount, height, shape)[0];
+        var adjusted = new float[FamilyCount];
+        var best = -1f; var bestFamily = preferred;
+        for (var f = 0; f < FamilyCount; f++)
+        {
+            adjusted[f] = scores[f] < 0 || face.HasValue && FaceOf((DustFamily)f, mount) != face.Value ? -1f
+                : scores[f] + ((DustFamily)f == preferred ? PreferredBonus : 0f);
+            if (adjusted[f] > best) { best = adjusted[f]; bestFamily = (DustFamily)f; }
+        }
+        if (best < 0) return face.HasValue ? (DustFamily)(-1) : preferred;
+        var floor = Math.Max(MinMatch, .80f * best);
+        float total = 0;
+        for (var f = 0; f < FamilyCount; f++) if (adjusted[f] >= floor) total += adjusted[f];
+        if (total <= 0) return bestFamily;
+        var roll = Hash(seed, salt) * total;
+        for (var f = 0; f < FamilyCount; f++)
+        {
+            if (adjusted[f] < floor) continue;
+            roll -= adjusted[f];
+            if (roll < 0) return (DustFamily)f;
+        }
+        return bestFamily;
+    }
+
+    // Looping: after each pass she keeps going on the same display, with a chance
+    // that decays every pass, then stows the duster.
+    internal const float ContinueChance = .60f, ContinueDecay = .55f, PassGap = .34f;
+    internal const int MaxPasses = 4;
+    internal static float ContinueAfter(int passesDone) => passesDone >= MaxPasses || passesDone < 1 ? 0f
+        : ContinueChance * (float)Math.Pow(ContinueDecay, passesDone - 1);
+
+    // The full chain of passes for a bout: the first family, then same-face
+    // families picked by match for as long as the decaying roll says to continue.
+    internal static DustFamily[] Chain(DustFamily first, float[]? scores, DustMount mount, DustHeight height, DustShape shape, int seed)
+    {
+        var chain = new List<DustFamily> { first };
+        var face = FaceOf(first, mount);
+        while (Hash(seed, 100 + chain.Count) < ContinueAfter(chain.Count))
+        {
+            var next = scores == null ? first : Pick(scores, mount, height, shape, seed, 200 + chain.Count, face);
+            chain.Add((int)next < 0 ? first : next);
+        }
+        return chain.ToArray();
+    }
+
+    internal static string Encode(DustFamily[] chain) => string.Join(",", Array.ConvertAll(chain, f => ((int)f).ToString()));
+    internal static DustFamily[] Decode(string? text, int fallback)
+    {
+        var list = new List<DustFamily>();
+        foreach (var part in (text ?? "").Split(','))
+            if (int.TryParse(part, out var f) && f >= 0 && f < FamilyCount) list.Add((DustFamily)f);
+        if (list.Count == 0 && fallback >= 0 && fallback < FamilyCount) list.Add((DustFamily)fallback);
+        return list.ToArray();
+    }
+
+    // A chain's passes joined into one path. Each pass alternates direction, and
+    // the duster travels lifted from the end of one pass to the start of the next.
+    internal static DustKey[] Passes(DustFamily[] chain, DustMount mount, bool narrow, bool mirror)
+    {
+        var keys = new List<DustKey>();
+        for (var pass = 0; pass < chain.Length; pass++)
+        {
+            var path = Path(chain[pass], mount, narrow, mirror ^ (pass % 2 == 1));
+            var offset = pass == 0 ? 0f : keys[keys.Count - 1].Time + PassGap;
+            foreach (var k in path) keys.Add(new DustKey(k.Time + offset, k.Face, k.A, k.B, k.Lift));
+        }
+        return keys.ToArray();
+    }
+
     // Authored beats: slower working strokes, quicker lifted resets, unequal spacing.
     internal static DustKey[] Path(DustFamily family, DustMount mount, bool narrow, bool mirror)
     {

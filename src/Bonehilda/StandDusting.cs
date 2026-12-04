@@ -18,23 +18,35 @@ internal sealed class StandDustPlan
     internal DustHeight Height;
     internal DustShape Shape;
     internal DustFamily Family;
-    internal Vector3 Center, Right, Normal, Min, Max, StandPoint;
+    internal Vector3 Center, Right, Normal, Min, Max, StandPoint, Outward;
     internal float Working, Total, FeetY, ShoulderHeight;
     internal Vector3[] Contact = Array.Empty<Vector3>(), Surface = Array.Empty<Vector3>(), Handle = Array.Empty<Vector3>(), Stroke = Array.Empty<Vector3>();
     internal float[] Touch = Array.Empty<float>();
     internal int Snapped, Air, Unsafe, Trimmed;
     internal bool MeshProbes;
+    // Every pass of the bout, in order; the first is Family.
+    internal DustFamily[] Passes = Array.Empty<DustFamily>();
+    internal string Chain => StandDustPolicy.Encode(Passes);
+    // Per family: the tip zone's match coefficient (-1 = not evaluated), its two
+    // factors, and whether her posture allows the family here.
+    internal float[] Scores = Filled(-1f), SurfaceFit = Filled(0f), SizeFit = Filled(0f);
+    internal bool[] Allowed = new bool[StandDustPolicy.FamilyCount];
+    private static float[] Filled(float v) { var a = new float[StandDustPolicy.FamilyCount]; for (var i = 0; i < a.Length; i++) a[i] = v; return a; }
+    private static readonly string[] FamilyNames = { "flicks", "broad", "rim", "wipe", "overhead" };
+    internal string MatchSummary => string.Join(" ", Scores.Select((s, f) => s < 0 ? null : FamilyNames[f] + "=" + s.ToString("F2") + (Allowed[f] ? "" : "(x)")).Where(x => x != null));
 
     internal string Describe => $"{Kind} '{Utils.GetPrefabName(Piece.gameObject)}' display={(Display.Length == 0 ? "stand" : Display)} mount={Mount} height={Height} shape={Shape} family={Family} "
-        + $"{(Upright ? "upright " : "")}size={(Max - Min).ToString("F2")} samples={Contact.Length} snapped={Snapped} air={Air} handleUnsafe={Unsafe} trimmedAxes={Trimmed} meshProbes={MeshProbes}";
+        + $"{(Upright ? "upright " : "")}size={(Max - Min).ToString("F2")} passes={string.Join(">", Passes.Select(p => FamilyNames[(int)p]))} "
+        + $"match=[{MatchSummary}] samples={Contact.Length} snapped={Snapped} air={Air} handleUnsafe={Unsafe} trimmedAxes={Trimmed} meshProbes={MeshProbes}";
 
-    internal static StandDustPlan? Build(Piece piece, Vector3 outward, float shoulderHeight, int family, int seed, float feetHint)
+    internal static StandDustPlan? Build(Piece piece, Vector3 outward, float shoulderHeight, int family, int seed, float feetHint, string? chain = null, bool survey = false)
     {
         if (!piece) return null;
         var prefab = Utils.GetPrefabName(piece.gameObject);
         var stand = piece.GetComponent<ItemStand>();
         var armor = piece.GetComponent<ArmorStand>();
         var kind = StandDustPolicy.Kind(prefab, stand, armor, piece.GetComponent<PrivateArea>(), piece.GetComponent<Container>());
+        if (kind == null && survey) kind = "survey";
         if (kind == null) return null;
         var plan = new StandDustPlan { Piece = piece, Kind = kind, ShoulderHeight = shoulderHeight };
         var renderers = DisplayRenderers(piece, stand, armor, out plan.Display, out plan.Signature);
@@ -60,6 +72,10 @@ internal sealed class StandDustPlan
         var points = new List<Vector3>(4096);
         foreach (var renderer in renderers) Vertices(renderer, points);
         if (points.Count == 0) return null;
+        // Remote clients rebuild the plan from this approach direction, so it is
+        // stored as is: the final Normal can be reframed (protruding carvings,
+        // long items lying flat) and would not reproduce the same plan.
+        plan.Outward = outward;
         plan.Frame(points, normal);
         var half = plan.Max;
         // Carvings that jut far out from their wall (the Raven adornment) are
@@ -89,8 +105,6 @@ internal sealed class StandDustPlan
         var guessFeet = Floor(plan.Center + normal * (half.z + .45f), piece, feetHint);
         plan.Height = StandDustPolicy.Height(height0 - guessFeet, shoulderHeight);
         plan.Shape = StandDustPolicy.Shape(2 * half.x, 2 * half.y, 2 * half.z, roundness);
-        plan.Family = family >= 0 && family < StandDustPolicy.FamilyCount ? (DustFamily)family
-            : StandDustPolicy.Choose(plan.Mount, plan.Height, plan.Shape, seed);
         // Her idle stride puts the front foot well ahead of her root; keep that toe
         // clear. Scaled from shoulder height so every client derives the same spot.
         var toe = shoulderHeight * .28f;
@@ -99,12 +113,34 @@ internal sealed class StandDustPlan
         plan.StandPoint = new Vector3(stand0.x, plan.FeetY, stand0.z);
         plan.Height = StandDustPolicy.Height(height0 - plan.FeetY, shoulderHeight);
 
-        var keys = StandDustPolicy.Path(plan.Family, plan.Mount, 2 * half.x < .28f, (seed & 4) != 0);
-        plan.Working = StandDustPolicy.WorkingSeconds(keys);
-        plan.Total = StandDustPolicy.TotalSeconds(keys);
+        bool narrow = 2 * half.x < .28f, mirror = (seed & 4) != 0;
         using var probes = new DisplayProbes(renderers, piece);
         plan.MeshProbes = probes.FromMeshes;
+        plan.probesForMatch = probes;
+        // A chain from the bout's owner is used as given. Otherwise each family's
+        // tip zone is matched to this display, and the family and any further
+        // passes are picked by how well they fit.
+        var passes = chain == null ? Array.Empty<DustFamily>() : StandDustPolicy.Decode(chain, family);
+        if (passes.Length == 0)
+        {
+            for (var f = 0; f < StandDustPolicy.FamilyCount; f++)
+            {
+                plan.Allowed[f] = StandDustPolicy.Allowed((DustFamily)f, plan.Mount, plan.Height, plan.Shape, plan.Wall, half.x, Mathf.Max(half.x, half.z));
+                if (!plan.Allowed[f] && !survey) { plan.Scores[f] = -1; continue; }
+                plan.Scores[f] = plan.Match(StandDustPolicy.Path((DustFamily)f, plan.Mount, narrow, mirror), out plan.SurfaceFit[f], out plan.SizeFit[f]);
+            }
+            var usable = plan.Scores.Select((s, f) => plan.Allowed[f] ? s : -1f).ToArray();
+            var first = family >= 0 && family < StandDustPolicy.FamilyCount ? (DustFamily)family
+                : StandDustPolicy.Pick(usable, plan.Mount, plan.Height, plan.Shape, seed, 1);
+            passes = StandDustPolicy.Chain(first, usable, plan.Mount, plan.Height, plan.Shape, seed);
+        }
+        plan.Passes = passes;
+        plan.Family = passes[0];
+        var keys = StandDustPolicy.Passes(passes, plan.Mount, narrow, mirror);
+        plan.Working = StandDustPolicy.WorkingSeconds(keys);
+        plan.Total = StandDustPolicy.TotalSeconds(keys);
         plan.Sample(keys, probes);
+        plan.probesForMatch = null;
         return plan;
     }
 
@@ -149,8 +185,66 @@ internal sealed class StandDustPlan
             if (Score(unscaled) < Score(matrix)) matrix = unscaled;
             return mesh.vertexCount > 0;
         }
-        if (renderer.TryGetComponent<MeshFilter>(out var filter) && filter.sharedMesh && filter.sharedMesh.isReadable) mesh = filter.sharedMesh;
+        if (renderer.TryGetComponent<MeshFilter>(out var filter) && filter.sharedMesh)
+            mesh = filter.sharedMesh.isReadable ? filter.sharedMesh : GpuCopy(filter.sharedMesh);
         return mesh != null && mesh.vertexCount > 0;
+    }
+
+    // Many newer items ship meshes without a CPU copy, so the plan could not see
+    // their surface and fell back to the stand's collider. Read positions and
+    // triangles back from the GPU once per mesh into a readable copy.
+    private static readonly Dictionary<Mesh, Mesh?> gpuCopies = new Dictionary<Mesh, Mesh?>();
+    internal static int GpuCopies, GpuCopyFailures;
+    private static Mesh? GpuCopy(Mesh source)
+    {
+        if (gpuCopies.TryGetValue(source, out var cached)) return cached;
+        Mesh? copy = null;
+        try
+        {
+            if (SystemInfo.graphicsDeviceType != UnityEngine.Rendering.GraphicsDeviceType.Null
+                && source.HasVertexAttribute(UnityEngine.Rendering.VertexAttribute.Position)
+                && source.GetVertexAttributeFormat(UnityEngine.Rendering.VertexAttribute.Position) == UnityEngine.Rendering.VertexAttributeFormat.Float32
+                && source.GetVertexAttributeDimension(UnityEngine.Rendering.VertexAttribute.Position) >= 3)
+            {
+                var stream = source.GetVertexAttributeStream(UnityEngine.Rendering.VertexAttribute.Position);
+                var offset = source.GetVertexAttributeOffset(UnityEngine.Rendering.VertexAttribute.Position);
+                var stride = source.GetVertexBufferStride(stream);
+                var count = source.vertexCount;
+                var raw = new byte[stride * count];
+                using (var vertices = source.GetVertexBuffer(stream)) vertices.GetData(raw);
+                var positions = new Vector3[count];
+                for (var i = 0; i < count; i++)
+                    positions[i] = new Vector3(BitConverter.ToSingle(raw, i * stride + offset), BitConverter.ToSingle(raw, i * stride + offset + 4), BitConverter.ToSingle(raw, i * stride + offset + 8));
+                var wide = source.indexFormat == UnityEngine.Rendering.IndexFormat.UInt32;
+                var indexCount = 0;
+                for (var s = 0; s < source.subMeshCount; s++) indexCount = Math.Max(indexCount, (int)(source.GetIndexStart(s) + source.GetIndexCount(s)));
+                var indexBytes = new byte[indexCount * (wide ? 4 : 2)];
+                using (var indices = source.GetIndexBuffer()) indices.GetData(indexBytes, 0, 0, indexBytes.Length);
+                var triangles = new List<int>(indexCount);
+                for (var s = 0; s < source.subMeshCount; s++)
+                {
+                    if (source.GetTopology(s) != MeshTopology.Triangles) continue;
+                    int start = (int)source.GetIndexStart(s), end = start + (int)source.GetIndexCount(s), baseVertex = (int)source.GetBaseVertex(s);
+                    for (var i = start; i < end; i++)
+                    {
+                        var index = (wide ? (int)BitConverter.ToUInt32(indexBytes, i * 4) : BitConverter.ToUInt16(indexBytes, i * 2)) + baseVertex;
+                        triangles.Add(index < count ? index : 0);
+                    }
+                }
+                // A read that came back empty (all zero) is not a mesh.
+                if (triangles.Count >= 3 && positions.Any(p => p.sqrMagnitude > 1e-8f))
+                {
+                    copy = new Mesh { name = "BH_" + source.name, hideFlags = HideFlags.DontSave, indexFormat = UnityEngine.Rendering.IndexFormat.UInt32 };
+                    copy.vertices = positions; copy.SetTriangles(triangles, 0); copy.RecalculateBounds();
+                    // The read must agree with the mesh's own bounds, or it is discarded.
+                    if ((copy.bounds.size - source.bounds.size).magnitude > .05f * source.bounds.size.magnitude + .01f) { UnityEngine.Object.Destroy(copy); copy = null; }
+                }
+            }
+        }
+        catch (Exception e) { if (copy) UnityEngine.Object.Destroy(copy); copy = null; Plugin.Instance.LogInfo("Stand dusting could not read mesh " + source.name + ": " + e.Message); }
+        if (copy) GpuCopies++; else GpuCopyFailures++;
+        gpuCopies[source] = copy;
+        return copy;
     }
 
     private static Bounds Transform(Bounds local, Matrix4x4 m)
@@ -216,16 +310,18 @@ internal sealed class StandDustPlan
         return hits.Length == 0 ? fallback : hits.OrderBy(h => h.distance).First().point.y;
     }
 
-    private void Sample(DustKey[] keys, DisplayProbes probes)
+    // The reachable patch of the display a pass works: half sizes and centre.
+    private struct Window { internal float Hx, Hy, Hz, Xc, Yc; }
+    // Full window half sizes, which the authored paths are drawn for.
+    private const float FrontHalfX = .34f, TopHalfX = .44f, HalfY = .40f, HalfZ = .30f;
+
+    private Window Fit(DustFace face, DisplayProbes probes)
     {
-        var count = Mathf.CeilToInt(Working * Rate) + 1;
-        Contact = new Vector3[count]; Surface = new Vector3[count]; Handle = new Vector3[count]; Stroke = new Vector3[count]; Touch = new float[count];
         var half = Max;
         // Strokes stay inside a reachable window; large faces are cleaned locally.
         // Tops are worked with a torso turn, so they allow a longer reach.
-        var topFace = keys.Length > 0 && keys[0].Face == DustFace.Top;
-        var hx = Mathf.Min(half.x, topFace ? .44f : .34f); var hy = Mathf.Min(half.y, .40f); var hz = Mathf.Min(half.z, .30f);
-        Trimmed = (hx < half.x ? 1 : 0) + (hy < half.y ? 1 : 0) + (hz < half.z ? 1 : 0);
+        var topFace = face == DustFace.Top;
+        var hx = Mathf.Min(half.x, topFace ? TopHalfX : FrontHalfX); var hy = Mathf.Min(half.y, HalfY); var hz = Mathf.Min(half.z, HalfZ);
         var low = FeetY + ShoulderHeight * (Height == DustHeight.Overhead ? .95f : .45f);
         var high = FeetY + ShoulderHeight * (Height == DustHeight.Overhead ? 1.45f : 1.12f);
         var yc = Mathf.Clamp(Mathf.Clamp(Center.y, low, high), Center.y + Min.y + hy, Center.y + Max.y - hy);
@@ -236,7 +332,7 @@ internal sealed class StandDustPlan
         var xc = 0f;
         if (!topFace)
         {
-            var frontFace = keys.Length > 0 && keys[0].Face == DustFace.Front;
+            var frontFace = face == DustFace.Front;
             float yMin = Mathf.Max(Center.y + Min.y + hy, low - hy), yMax = Mathf.Min(Center.y + Max.y - hy, high);
             float xMin = frontFace ? Min.x + hx : 0, xMax = frontFace ? Max.x - hx : 0;
             float Score(float x, float y)
@@ -267,38 +363,120 @@ internal sealed class StandDustPlan
             var top = Mathf.Min(yc + hy, Center.y + Max.y);
             hy = Mathf.Max(.12f, (top - shin) * .5f); yc = Mathf.Max(top, shin + .24f) - hy;
         }
+        return new Window { Hx = hx, Hy = hy, Hz = hz, Xc = xc, Yc = yc };
+    }
+
+    // Where a path key puts the feathers on the window's outer shell, the face
+    // normal there, how deep a probe may look, and the fan's two tangents.
+    private void ZonePoint(DustKey key, Window w, out Vector3 p, out Vector3 n, out float depth, out Vector3 t1, out Vector3 t2)
+    {
+        var half = Max;
+        switch (key.Face)
+        {
+            case DustFace.Top:
+                p = Center + Right * (key.A * w.Hx) + Vector3.up * Max.y + Normal * (Max.z - w.Hz * (1 - key.B));
+                n = Vector3.up; break;
+            case DustFace.Rim:
+                var a = Mathf.Max(.04f, half.x); var c = Mathf.Max(.04f, half.z);
+                var theta = key.A * Mathf.Min(1f, Mathf.Asin(Mathf.Clamp01(.30f / a)) / 1.25f);
+                p = new Vector3(Center.x, w.Yc + key.B * w.Hy, Center.z) + Right * (Mathf.Sin(theta) * a) + Normal * (Mathf.Cos(theta) * c);
+                n = (Right * (Mathf.Sin(theta) / a) + Normal * (Mathf.Cos(theta) / c)).normalized; break;
+            default:
+                p = new Vector3(Center.x, w.Yc + key.B * w.Hy, Center.z) + Right * (w.Xc + key.A * w.Hx) + Normal * Max.z;
+                n = Normal; break;
+        }
+        depth = key.Face == DustFace.Top ? 2 * half.y : key.Face == DustFace.Rim ? Mathf.Max(half.x, half.z) : 2 * half.z;
+        switch (key.Face)
+        {
+            case DustFace.Top: t1 = Right; t2 = Normal; break;
+            case DustFace.Rim: t1 = Vector3.up; t2 = Vector3.Cross(Vector3.up, n).normalized; break;
+            default: t1 = Right; t2 = Vector3.up; break;
+        }
+    }
+
+    // Match coefficient of a path to this display: the zone the feather tip
+    // sweeps while touching, laid on the display's reachable window, scored by
+    // how much of it lies on real surface (0 = all air, 1 = the fan rides the
+    // surface throughout), times how little the authored stroke had to shrink
+    // to fit the display (a broad sweep squeezed onto a ring is no sweep).
+    internal float Match(DustKey[] keys, out float surfaceFit, out float sizeFit)
+    {
+        surfaceFit = sizeFit = 0;
+        if (keys.Length == 0 || probesForMatch == null) return 0;
+        var face = keys[0].Face;
+        var w = Fit(face, probesForMatch);
+        // Only the axes the stroke really travels along count toward shrinking.
+        float minA = float.MaxValue, maxA = float.MinValue, minB = float.MaxValue, maxB = float.MinValue;
+        foreach (var k in keys)
+        {
+            if (k.Lift > .5f) continue;
+            minA = Mathf.Min(minA, k.A); maxA = Mathf.Max(maxA, k.A); minB = Mathf.Min(minB, k.B); maxB = Mathf.Max(maxB, k.B);
+        }
+        var shrink = 1f;
+        if (face == DustFace.Rim)
+        {
+            // The rim stroke's travel is its arc, set by the outline's radius.
+            shrink = Mathf.Min(1f, Mathf.Max(Max.x, Max.z) / .22f);
+            if (maxB - minB > .4f) shrink = Mathf.Min(shrink, w.Hy / HalfY);
+        }
+        else
+        {
+            if (maxA - minA > .4f) shrink = Mathf.Min(shrink, w.Hx / (face == DustFace.Top ? TopHalfX : FrontHalfX));
+            if (maxB - minB > .4f) shrink = Mathf.Min(shrink, (face == DustFace.Top ? w.Hz / HalfZ : w.Hy / HalfY));
+        }
+        sizeFit = Mathf.Clamp01((shrink - .12f) / .38f);
+
+        var working = StandDustPolicy.WorkingSeconds(keys);
+        var weights = new List<float>(); var insets = new List<float>();
+        for (var t = 0f; t <= working; t += .1f)
+        {
+            var key = StandDustPolicy.Sample(keys, t);
+            var weight = 1 - key.Lift;
+            if (weight < .5f) continue;
+            ZonePoint(key, w, out var p, out var n, out var depth, out var t1, out var t2);
+            var inset = float.NaN;
+            // The same patch under the fan that the path itself probes.
+            foreach (var o in Patch)
+                if (probesForMatch.Hit(p + t1 * o.x + t2 * o.y + n * .30f, -n, .30f + depth, out var distance) && (float.IsNaN(inset) || distance - .30f < inset))
+                    inset = distance - .30f;
+            weights.Add(weight); insets.Add(inset);
+        }
+        if (weights.Count == 0) return 0;
+        // The feathers ride the outermost surface near them; a sample scores by
+        // how close the surface under it is to that, and a miss is air.
+        float sum = 0, total = 0;
+        for (var i = 0; i < insets.Count; i++)
+        {
+            total += weights[i];
+            if (float.IsNaN(insets[i])) continue;
+            var outer = insets[i];
+            for (var j = Mathf.Max(0, i - 2); j <= Mathf.Min(insets.Count - 1, i + 2); j++)
+                if (!float.IsNaN(insets[j])) outer = Mathf.Min(outer, insets[j]);
+            var gap = (insets[i] - outer) / .06f;
+            sum += weights[i] * Mathf.Exp(-gap * gap);
+        }
+        surfaceFit = sum / total;
+        return surfaceFit * sizeFit;
+    }
+    private DisplayProbes? probesForMatch;
+
+    private void Sample(DustKey[] keys, DisplayProbes probes)
+    {
+        var count = Mathf.CeilToInt(Working * Rate) + 1;
+        Contact = new Vector3[count]; Surface = new Vector3[count]; Handle = new Vector3[count]; Stroke = new Vector3[count]; Touch = new float[count];
+        var half = Max;
+        var w = Fit(keys.Length > 0 ? keys[0].Face : DustFace.Front, probes);
+        Trimmed = (w.Hx < half.x ? 1 : 0) + (w.Hy < half.y ? 1 : 0) + (w.Hz < half.z ? 1 : 0);
         var depthOffset = new float[count];
         var normals = new Vector3[count];
         var shell = new Vector3[count];
         for (var i = 0; i < count; i++)
         {
             var key = StandDustPolicy.Sample(keys, i / Rate);
-            Vector3 p, n;
-            switch (key.Face)
-            {
-                case DustFace.Top:
-                    p = Center + Right * (key.A * hx) + Vector3.up * Max.y + Normal * (Max.z - hz * (1 - key.B));
-                    n = Vector3.up; break;
-                case DustFace.Rim:
-                    var a = Mathf.Max(.04f, half.x); var c = Mathf.Max(.04f, half.z);
-                    var theta = key.A * Mathf.Min(1f, Mathf.Asin(Mathf.Clamp01(.30f / a)) / 1.25f);
-                    p = new Vector3(Center.x, yc + key.B * hy, Center.z) + Right * (Mathf.Sin(theta) * a) + Normal * (Mathf.Cos(theta) * c);
-                    n = (Right * (Mathf.Sin(theta) / a) + Normal * (Mathf.Cos(theta) / c)).normalized; break;
-                default:
-                    p = new Vector3(Center.x, yc + key.B * hy, Center.z) + Right * (xc + key.A * hx) + Normal * Max.z;
-                    n = Normal; break;
-            }
+            ZonePoint(key, w, out var p, out var n, out var depth, out var t1, out var t2);
             normals[i] = n; shell[i] = p; Touch[i] = 1 - key.Lift;
-            var depth = key.Face == DustFace.Top ? 2 * half.y : key.Face == DustFace.Rim ? Mathf.Max(half.x, half.z) : 2 * half.z;
             // The feather fan is wider than a blade or a rim, so probe a small
             // patch under it and keep the outermost hit.
-            Vector3 t1, t2;
-            switch (key.Face)
-            {
-                case DustFace.Top: t1 = Right; t2 = Normal; break;
-                case DustFace.Rim: t1 = Vector3.up; t2 = Vector3.Cross(Vector3.up, n).normalized; break;
-                default: t1 = Right; t2 = Vector3.up; break;
-            }
             var outer = float.NaN;
             foreach (var o in Patch)
             {
@@ -322,7 +500,7 @@ internal sealed class StandDustPlan
         float Raw(int k) => depthOffset[k];
         // Follow the outer limit: a windowed maximum rides over gaps between a
         // blade and its guard, then a blur removes the steps it leaves.
-        var outerLimit = Blur(WindowMax(depthOffset, 5), 3);
+        var outerLimit = SlopeLimit(Blur(WindowMax(depthOffset, 5), 3), DepthStep);
         for (var i = 0; i < count; i++)
             Surface[i] = shell[i] + normals[i] * Mathf.Min(0, outerLimit[i]);
 
@@ -383,6 +561,21 @@ internal sealed class StandDustPlan
         Vector2.zero, new Vector2(0, .025f), new Vector2(0, -.025f), new Vector2(0, .05f), new Vector2(0, -.05f),
         new Vector2(.025f, 0), new Vector2(-.025f, 0)
     };
+
+    // Fastest the feathers may move in or out along the face normal, per sample.
+    private const float DepthStep = .025f;
+
+    // Upper envelope with a bounded slope: a step in the surface depth (the
+    // carving's near side giving way to a deep section) becomes a ramp, resolved
+    // toward the outer surface so the feathers rise early and sink late, never
+    // into the display.
+    private static float[] SlopeLimit(float[] values, float step)
+    {
+        var result = (float[])values.Clone();
+        for (var i = 1; i < result.Length; i++) result[i] = Mathf.Max(result[i], result[i - 1] - step);
+        for (var i = result.Length - 2; i >= 0; i--) result[i] = Mathf.Max(result[i], result[i + 1] - step);
+        return result;
+    }
 
     private static float[] WindowMax(float[] values, int radius)
     {
@@ -503,7 +696,7 @@ internal sealed class StandDustPlan
 internal sealed class StandDustDraft : MonoBehaviour
 {
     internal const string StartKey = "BH_standDustStart", TargetKey = "BH_standDustTarget", NormalKey = "BH_standDustNormal",
-        FamilyKey = "BH_standDustFamily", SeedKey = "BH_standDustSeed";
+        FamilyKey = "BH_standDustFamily", SeedKey = "BH_standDustSeed", ChainKey = "BH_standDustChain", SecondsKey = "BH_standDustSeconds", ShoulderKey = "BH_standDustShoulder";
     private Maid maid = null!;
     private ZNetView view = null!;
     private FeatherDuster duster = null!;
@@ -605,7 +798,9 @@ internal sealed class StandDustDraft : MonoBehaviour
         {
             if (!view || !view.IsValid() || !ZNet.instance) return false;
             var start = view.GetZDO().GetLong(StartKey);
-            return start != 0 && (ZNet.instance.GetTime().Ticks - start) < 9 * TimeSpan.TicksPerSecond;
+            // Chained passes make bouts longer than one pass; the owner stores the length.
+            var seconds = view.GetZDO().GetFloat(SecondsKey, 9f) + .5f;
+            return start != 0 && (ZNet.instance.GetTime().Ticks - start) < seconds * TimeSpan.TicksPerSecond;
         }
     }
 
@@ -645,7 +840,8 @@ internal sealed class StandDustDraft : MonoBehaviour
         if (built == null) return null;
         pending = piece; pendingPlan = built; pendingDeadline = Time.time + 15f; arrived = 0;
         var data = view.GetZDO();
-        data.Set(FamilyKey, (int)built.Family); data.Set(SeedKey, seed); data.Set(NormalKey, built.Normal);
+        data.Set(FamilyKey, (int)built.Family); data.Set(SeedKey, seed); data.Set(NormalKey, built.Outward); data.Set(ShoulderKey, built.ShoulderHeight);
+        data.Set(ChainKey, built.Chain); data.Set(SecondsKey, built.Total);
         return built;
     }
 
@@ -655,7 +851,8 @@ internal sealed class StandDustDraft : MonoBehaviour
         if (!view.IsOwner()) return false;
         var data = view.GetZDO();
         data.Set(ShooGesture.StartKey, 0L);
-        data.Set(FamilyKey, (int)built.Family); data.Set(SeedKey, seed); data.Set(NormalKey, built.Normal);
+        data.Set(FamilyKey, (int)built.Family); data.Set(SeedKey, seed); data.Set(NormalKey, built.Outward); data.Set(ShoulderKey, built.ShoulderHeight);
+        data.Set(ChainKey, built.Chain); data.Set(SecondsKey, built.Total);
         data.Set(TargetKey, piece.GetComponent<ZNetView>().GetZDO().m_uid);
         data.Set(StartKey, ZNet.instance.GetTime().Ticks);
         plan = built; planStart = data.GetLong(StartKey);
@@ -695,7 +892,7 @@ internal sealed class StandDustDraft : MonoBehaviour
         if (facing > 14f && Time.time - arrived < 1.6f) return true;
         // Re-plan from where she actually stopped; keep the chosen family.
         var seed = view.GetZDO().GetInt(SeedKey);
-        var built = StandDustPlan.Build(pending!, pendingPlan.Normal, ShoulderHeight, (int)pendingPlan.Family, seed, transform.position.y) ?? pendingPlan;
+        var built = StandDustPlan.Build(pending!, pendingPlan.Outward, pendingPlan.ShoulderHeight, (int)pendingPlan.Family, seed, transform.position.y, pendingPlan.Chain) ?? pendingPlan;
         var piece = pending!;
         pending = null; pendingPlan = null;
         BeginNow(piece, built, seed);
@@ -745,7 +942,9 @@ internal sealed class StandDustDraft : MonoBehaviour
             var obj = ZNetScene.instance ? ZNetScene.instance.FindInstance(data.GetZDOID(TargetKey)) : null;
             var piece = obj ? obj!.GetComponent<Piece>() : null;
             var normal = data.GetVec3(NormalKey, transform.forward * -1f);
-            if (piece) plan = StandDustPlan.Build(piece!, normal, ShoulderHeight, data.GetInt(FamilyKey), data.GetInt(SeedKey), transform.position.y);
+            // The owner's shoulder height: hers sways with the idle pose, and a display
+            // near a band edge would otherwise get a different plan.
+            if (piece) plan = StandDustPlan.Build(piece!, normal, data.GetFloat(ShoulderKey, ShoulderHeight), data.GetInt(FamilyKey), data.GetInt(SeedKey), transform.position.y, data.GetString(ChainKey));
             if (plan == null) { if (view.IsOwner()) Cancel("target unavailable"); ReturnTool(); return; }
         }
         if (elapsed < 0 || elapsed >= plan.Total)
@@ -855,16 +1054,24 @@ internal sealed class StandDustDraft : MonoBehaviour
         var toSlow = slowWrist - shoulder.position;
         var slowShort = Mathf.Max(0, toSlow.magnitude - comfortable) * carry;
         var toward = Vector3.ProjectOnPlane(toSlow, Vector3.up);
+        // Work nearly straight above the shoulder has no stable direction to
+        // step or lean in (overhead carvings flipped it in a single frame), so
+        // both fade out as the horizontal reach shrinks.
+        var level = Mathf.Clamp01(toward.magnitude / (.18f * ShoulderHeight / 1.35f));
         toward = toward.sqrMagnitude > 1e-6f ? toward.normalized : forward;
         var below = Mathf.Clamp01(-toSlow.normalized.y * 1.5f);
         // Never step so far that her pelvis meets her own hand: low work keeps the
         // wrist a forearm's length ahead of her hips and is reached by dipping.
         var scaleNow = ShoulderHeight / 1.35f;
         var hipGap = Vector3.ProjectOnPlane(slowWrist - hips.position, Vector3.up).magnitude - .42f * scaleNow;
-        var step = Mathf.Clamp(Mathf.Min(slowShort * .65f, .16f * scaleNow), 0, Mathf.Max(0, hipGap));
+        var step = Mathf.Clamp(Mathf.Min(slowShort * .65f, .16f * scaleNow), 0, Mathf.Max(0, hipGap)) * level;
         // Work that comes in under her (a low stroke close to her feet): sit the
         // hips back from it instead.
-        if (hipGap < 0 && (plan.Height <= DustHeight.Low || slowWrist.y < hips.position.y + .05f * scaleNow)) step = Mathf.Max(hipGap, -.14f * scaleNow) * carry;
+        if (hipGap < 0)
+        {
+            var sitBack = plan.Height <= DustHeight.Low ? 1f : Mathf.Clamp01((hips.position.y + .05f * scaleNow - slowWrist.y) / (.10f * scaleNow));
+            step = Mathf.Lerp(step, Mathf.Max(hipGap, -.14f * scaleNow) * carry * level, sitBack);
+        }
         var dip = Mathf.Min((slowShort - step * .5f) * .70f * below, .16f * legLength);
         // Close in front of her, a dip would sit her lap on her own hand: keep the
         // hips above the wrist there and bend from the waist instead.
@@ -886,7 +1093,8 @@ internal sealed class StandDustDraft : MonoBehaviour
         {
             // A pure lean toward the work: rotating about any axis with a vertical
             // part also twists her chest into her own upper arm.
-            var bend = Mathf.Min(Mathf.Rad2Deg * shortfall / fromSpine.magnitude, Vector3.Angle(fromSpine, toReach), 26f);
+            var bend = Mathf.Min(Mathf.Rad2Deg * shortfall / fromSpine.magnitude, Vector3.Angle(fromSpine, toReach), 26f)
+                * Mathf.Clamp01(reachFlat.magnitude / (.18f * ShoulderHeight / 1.35f));
             spine.rotation = Quaternion.AngleAxis(bend, Vector3.Cross(Vector3.up, reachFlat).normalized) * spine.rotation;
         }
         ReachBend = shortfall;
@@ -915,6 +1123,16 @@ internal sealed class StandDustDraft : MonoBehaviour
         // direction and the outermost feathers meet the contact point. The roll
         // hint changes continuously so the wrist never flips.
         grip.CloseFingers();
+        // High strokes on a tall display brought the hand up in front of her face.
+        // Where the wrist would come near her head, the handle swings out to her
+        // right and down about the feathers, by how near it would come, so the
+        // feathers stay on the work and the change is continuous.
+        {
+            var wristGuess = contact + handleDir * featherReach;
+            var nearHead = Vector3.Distance(wristGuess, head.position + forward * (.04f * scale));
+            var swing = Mathf.SmoothStep(0, 1, Mathf.InverseLerp(.32f * scale, .16f * scale, nearHead));
+            if (swing > 0) handleDir = (handleDir + (right * .75f - Vector3.up * .55f) * (1.4f * swing)).normalized;
+        }
         var socketRotation = Quaternion.Inverse(hand.rotation) * socket.rotation;
         var socketOffset = Quaternion.Inverse(hand.rotation) * (socket.position - hand.position);
         var pointing = -handleDir;

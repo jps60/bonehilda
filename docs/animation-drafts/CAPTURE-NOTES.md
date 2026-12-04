@@ -104,3 +104,27 @@ Measured in the full muted run (all 15 displays; structural checks passed; no so
   - Before: crystal wall 12 / 22 cm, Raven 14 / 34 cm, armor stand 6 / 17 cm, treasure chest 0 / 16 cm.
 - **Duster stem through the display mesh:** none, on any display.
 - **Self-clipping:** 6 cm or less everywhere, all brief. The table sword's handoff elbow reads 6 cm. Treasure chest feathers pass her left thigh by 6 cm for 2 frames on its far-left stroke.
+
+## 0.4.47 stroke matching, posture gate and chained passes
+
+Each stroke family's tip zone (the path the feathers travel while touching, laid on the display's reachable window) is scored against the display: the share of it that rides real surface, times how little the stroke had to shrink to fit. `tests/StandDustSurvey.cs` staged every hammer piece outside the structural pieces (174) and every item a stand accepts (594) at several heights. That is 5,235 placements; see `dust-survey.html` and `captures/dust-survey.csv`.
+
+- More than half of the stand items keep their mesh only on the graphics card, so the plan had been probing the stand's collider instead of the item. Positions and triangles are now read back once per mesh (349 meshes, no failures).
+- Matching is geometry only. Running every family on every review display (all muted, metrics only) showed which combinations her posture handles. The rim arc on items lying flat or around small outlines put her hand 10–17 cm into her torso. So did flicks across a broad wall face or a wide freestanding front, and the front wipe on a sword lying flat. Those combinations are now excluded; everything still allowed is 6 cm or less.
+- High strokes on the 1.95 m Asksvin skeleton brought her hand up to her face (7–10 cm); the handle now swings out and down about the feathers there.
+- A bout can chain up to four passes on one display. The chance to continue is 60%, then 33%, then 18%. Later passes alternate direction and stay on the same face.
+- The Raven recording showed 15–20 cm jumps of her whole body: a plan rebuilt from the network data differed from the owner's. The rebuild framed the reframed carving from its side, and the live shoulder height flipped the height band. Bouts now store the raw approach direction and the owner's shoulder height, and every recording checks that the rebuild matches the owner's path to within 1 mm.
+
+Measured in the final muted run (all 15 displays with automatic choice; 19 checks passed; no signal while unmuted):
+- **Contact:** median 0 on every display.
+- **Self-clipping:** 6 cm or less (table sword handoff, armor stand, treasure chest).
+- **Duster stem through the display:** none.
+- **Largest single-frame move:** 5 cm for the head and 16 cm for the hand. The 16 cm is the fast lifted reset of the overhead arc, unchanged from 0.4.46.
+- **Chains:** 7 of the 15 bouts continued past the first pass.
+
+Survey findings:
+- **Good fit:** at least one allowed stroke scores 0.6 or more on 74% of piece placements, and 0.45 or more on 91%. Large solid pieces (tables, chests, thrones, crafting stations, bar stacks, rugs) fit almost everything.
+- **Weakest stroke:** the overhead arc fits 19% of its allowed placements.
+- **Stand items with no good fit:** 28–31% of placements. They cluster in four shapes, and need a new stroke rather than a better match:
+  - small objects (trinkets 78%, helmets 51%, trophies 45%);
+  - long thin ones (bows 73%, axes, atgeirs, crossbows).

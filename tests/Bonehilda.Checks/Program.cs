@@ -664,6 +664,59 @@ static IEnumerable<(string Name, bool Passed)> StandDustChecks()
         var reset = keys.Zip(keys.Skip(1), (a, b) => (a, b)).Where(s => s.a.Lift > .5f && s.b.Lift > .5f).Select(s => s.b.Time - s.a.Time).DefaultIfEmpty(0).Max();
         return work > reset;
     }));
+    bool Allow(DustFamily f, DustMount m, DustHeight h, DustShape s, bool wall = false, float half = .2f, float radius = .2f) => StandDustPolicy.Allowed(f, m, h, s, wall, half, radius);
+    DustFamily[] AllowedSet(DustMount m, DustHeight h, DustShape s, bool wall = false, float half = .2f, float radius = .2f)
+        => families.Where(f => Allow(f, m, h, s, wall, half, radius)).ToArray();
+    yield return ("a broad wall face is wiped; a long narrow one is also flicked",
+        AllowedSet(DustMount.Vertical, DustHeight.Table, DustShape.BroadFlat, true).SequenceEqual(new[] { DustFamily.VerticalWipe })
+        && AllowedSet(DustMount.Vertical, DustHeight.Table, DustShape.LongNarrow, true).SequenceEqual(new[] { DustFamily.ShortFlicks, DustFamily.VerticalWipe }));
+    yield return ("overhead work keeps to flicks and the arc, and the arc stays off freestanding carvings",
+        AllowedSet(DustMount.Vertical, DustHeight.Overhead, DustShape.BroadFlat, true).SequenceEqual(new[] { DustFamily.ShortFlicks, DustFamily.OverheadArc })
+        && AllowedSet(DustMount.Freestanding, DustHeight.Overhead, DustShape.BroadFlat).SequenceEqual(new[] { DustFamily.ShortFlicks })
+        && families.All(f => f != DustFamily.OverheadArc || !Allow(f, DustMount.Freestanding, DustHeight.Table, DustShape.Round)));
+    yield return ("items lying on a stand are flicked or swept, never rimmed or wiped",
+        AllowedSet(DustMount.Horizontal, DustHeight.Table, DustShape.LongNarrow).SequenceEqual(new[] { DustFamily.ShortFlicks, DustFamily.BroadSweep })
+        && AllowedSet(DustMount.Horizontal, DustHeight.Low, DustShape.Round, half: .5f, radius: .5f).SequenceEqual(new[] { DustFamily.ShortFlicks, DustFamily.BroadSweep }));
+    yield return ("the rim arc needs an outline wide enough to walk around",
+        !Allow(DustFamily.RimFollow, DustMount.Freestanding, DustHeight.Low, DustShape.Round, half: .19f, radius: .19f)
+        && Allow(DustFamily.RimFollow, DustMount.Freestanding, DustHeight.Table, DustShape.Round, half: .35f, radius: .35f));
+    yield return ("a wide freestanding front below chest height is not flicked, and a wide round one is not wiped",
+        AllowedSet(DustMount.Freestanding, DustHeight.Table, DustShape.Round, half: .51f, radius: .51f).SequenceEqual(new[] { DustFamily.BroadSweep, DustFamily.RimFollow })
+        && Allow(DustFamily.ShortFlicks, DustMount.Freestanding, DustHeight.Chest, DustShape.Round, half: .67f, radius: .67f)
+        && Allow(DustFamily.VerticalWipe, DustMount.Freestanding, DustHeight.Low, DustShape.Bulky, half: .58f, radius: .58f));
+    yield return ("every display keeps at least one family", new[] { DustMount.Vertical, DustMount.Horizontal, DustMount.Freestanding }.All(m =>
+        Enum.GetValues(typeof(DustHeight)).Cast<DustHeight>().All(h => Enum.GetValues(typeof(DustShape)).Cast<DustShape>().All(s =>
+            new[] { true, false }.All(wall => new[] { .05f, .2f, .5f, 1.5f }.All(r => AllowedSet(m, h, s, wall && m == DustMount.Vertical, r, r).Length > 0))))));
+    var rimOnly = new[] { .1f, .2f, .95f, .15f, -1f };
+    yield return ("a clearly better match always wins",
+        Enumerable.Range(0, 50).All(s => StandDustPolicy.Pick(rimOnly, DustMount.Freestanding, DustHeight.Low, DustShape.Bulky, s, 1) == DustFamily.RimFollow));
+    var close = new[] { .80f, .78f, .20f, .10f, -1f };
+    var closePicks = Enumerable.Range(0, 400).Select(s => StandDustPolicy.Pick(close, DustMount.Horizontal, DustHeight.Table, DustShape.Irregular, s, 1)).ToArray();
+    yield return ("near-equal matches share the choice", closePicks.Count(f => f == DustFamily.ShortFlicks) > 120 && closePicks.Count(f => f == DustFamily.BroadSweep) > 120
+        && closePicks.All(f => f == DustFamily.ShortFlicks || f == DustFamily.BroadSweep));
+    yield return ("a disallowed family is never picked even with the best match",
+        Enumerable.Range(0, 50).All(s => StandDustPolicy.Pick(new[] { .3f, -1f, -1f, .4f, -1f }, DustMount.Vertical, DustHeight.Chest, DustShape.BroadFlat, s, 1) is DustFamily.ShortFlicks or DustFamily.VerticalWipe));
+    var chains = Enumerable.Range(0, 4000).Select(s => StandDustPolicy.Chain(DustFamily.VerticalWipe, new[] { .78f, -1f, -1f, .8f, -1f }, DustMount.Vertical, DustHeight.Chest, DustShape.BroadFlat, s)).ToArray();
+    double Share(int n) => chains.Count(c => c.Length >= n) / (double)chains.Length;
+    yield return ("about three in five bouts continue after the first pass", Math.Abs(Share(2) - .60) < .03);
+    yield return ("the chance to continue decays each pass", Math.Abs(Share(3) - .60 * .33) < .03 && Share(4) < Share(3) * .5 && Share(5) == 0);
+    yield return ("chained passes keep the first family and stay on its face",
+        chains.All(c => c[0] == DustFamily.VerticalWipe && c.All(f => StandDustPolicy.FaceOf(f, DustMount.Vertical) == DustFace.Front)));
+    yield return ("chained passes still vary between front families", chains.Any(c => c.Skip(1).Contains(DustFamily.ShortFlicks)) && chains.Any(c => c.Skip(1).Contains(DustFamily.VerticalWipe)));
+    yield return ("the same seed always gives the same chain",
+        Enumerable.Range(0, 200).All(s => StandDustPolicy.Encode(StandDustPolicy.Chain(DustFamily.RimFollow, new[] { .5f, .6f, .9f, .4f, -1f }, DustMount.Freestanding, DustHeight.Low, DustShape.Round, s))
+            == StandDustPolicy.Encode(StandDustPolicy.Chain(DustFamily.RimFollow, new[] { .5f, .6f, .9f, .4f, -1f }, DustMount.Freestanding, DustHeight.Low, DustShape.Round, s))));
+    yield return ("a chain survives its network encoding",
+        StandDustPolicy.Encode(StandDustPolicy.Decode("3,0,3", -1)) == "3,0,3" && StandDustPolicy.Decode("", 2).SequenceEqual(new[] { DustFamily.RimFollow })
+        && StandDustPolicy.Decode("9,x", -1).Length == 0);
+    var joined = StandDustPolicy.Passes(new[] { DustFamily.VerticalWipe, DustFamily.ShortFlicks, DustFamily.VerticalWipe }, DustMount.Vertical, false, false);
+    var single = StandDustPolicy.Path(DustFamily.VerticalWipe, DustMount.Vertical, false, false);
+    yield return ("joined passes move forward in time and start and end lifted",
+        joined.Zip(joined.Skip(1), (a, b) => b.Time > a.Time).All(x => x) && joined[0].Lift >= .99f && joined[joined.Length - 1].Lift >= .9f);
+    yield return ("the duster stays lifted between passes",
+        new[] { single.Length, single.Length + StandDustPolicy.Path(DustFamily.ShortFlicks, DustMount.Vertical, false, false).Length }.All(b => joined[b - 1].Lift > .5f && joined[b].Lift > .5f && joined[b].Time - joined[b - 1].Time >= StandDustPolicy.PassGap - .001f));
+    yield return ("the second pass runs the other way",
+        Math.Abs(joined[single.Length].A + StandDustPolicy.Path(DustFamily.ShortFlicks, DustMount.Vertical, false, false)[0].A) < .0001f);
     yield return ("floor work crouches deepest and overhead does not lean in",
         StandDustPolicy.MaxDrop(DustHeight.Floor) > StandDustPolicy.MaxDrop(DustHeight.Low) && StandDustPolicy.Lean(DustHeight.Overhead) <= 0);
 }
