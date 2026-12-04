@@ -62,6 +62,9 @@ internal sealed class StandDustPlan
         if (points.Count == 0) return null;
         plan.Frame(points, normal);
         var half = plan.Max;
+        // Carvings that jut far out from their wall (the Raven adornment) are
+        // dusted along their long side like a freestanding piece, not on the tip.
+        if (plan.Mount == DustMount.Vertical && !stand && half.z > 1.6f * half.x) plan.Mount = DustMount.Freestanding;
         // Long displays lying flat (a sword on a horizontal stand) are worked
         // from their long side, not from the tip.
         if (plan.Mount != DustMount.Vertical && half.z > 1.6f * half.x)
@@ -226,6 +229,44 @@ internal sealed class StandDustPlan
         var low = FeetY + ShoulderHeight * (Height == DustHeight.Overhead ? .95f : .45f);
         var high = FeetY + ShoulderHeight * (Height == DustHeight.Overhead ? 1.45f : 1.12f);
         var yc = Mathf.Clamp(Mathf.Clamp(Center.y, low, high), Center.y + Min.y + hy, Center.y + Max.y - hy);
+        if (Height == DustHeight.Overhead) yc = Mathf.Min(Center.y + Max.y - hy, FeetY + ShoulderHeight * 1.30f);
+        // On a display larger than the stroke window, work the patch with the most
+        // surface in it rather than the bounds' centre, which on open carvings (a
+        // raven perched above its bracket) can be empty air.
+        var xc = 0f;
+        if (!topFace)
+        {
+            var frontFace = keys.Length > 0 && keys[0].Face == DustFace.Front;
+            float yMin = Mathf.Max(Center.y + Min.y + hy, low - hy), yMax = Mathf.Min(Center.y + Max.y - hy, high);
+            float xMin = frontFace ? Min.x + hx : 0, xMax = frontFace ? Max.x - hx : 0;
+            float Score(float x, float y)
+            {
+                var hits = 0;
+                for (var u = -2; u <= 2; u++)
+                    for (var v = -1; v <= 1; v++)
+                    {
+                        var from = new Vector3(Center.x, y + v * hy * .8f, Center.z) + Right * (x + u * hx * .45f) + Normal * (Max.z + .30f);
+                        if (probes.Hit(from, -Normal, .30f + 2 * half.z, out _)) hits++;
+                    }
+                return hits;
+            }
+            var bestScore = Score(xc, yc) + .5f;
+            for (var a = 0; a <= 6; a++)
+                for (var b = 0; b <= 6; b++)
+                {
+                    float x = Mathf.Lerp(xMin, xMax, a / 6f), y = yMax >= yMin ? Mathf.Lerp(yMin, yMax, b / 6f) : yc;
+                    var s = Score(x, y) - .02f * (Mathf.Abs(x) + Mathf.Abs(y - yc)) / Mathf.Max(.1f, hx);
+                    if (s > bestScore) { bestScore = s; xc = x; yc = y; }
+                }
+        }
+        // A wall face that runs down to the floor is wiped from above shin height;
+        // reaching lower folds her arm across her lap in a deep crouch.
+        var shin = FeetY + ShoulderHeight * .32f;
+        if (Wall && !topFace && yc - hy < shin)
+        {
+            var top = Mathf.Min(yc + hy, Center.y + Max.y);
+            hy = Mathf.Max(.12f, (top - shin) * .5f); yc = Mathf.Max(top, shin + .24f) - hy;
+        }
         var depthOffset = new float[count];
         var normals = new Vector3[count];
         var shell = new Vector3[count];
@@ -244,8 +285,7 @@ internal sealed class StandDustPlan
                     p = new Vector3(Center.x, yc + key.B * hy, Center.z) + Right * (Mathf.Sin(theta) * a) + Normal * (Mathf.Cos(theta) * c);
                     n = (Right * (Mathf.Sin(theta) / a) + Normal * (Mathf.Cos(theta) / c)).normalized; break;
                 default:
-                    p = new Vector3(Center.x, yc + key.B * hy, Center.z) + Right * (key.A * hx) + Normal * Max.z;
-                    if (Height == DustHeight.Overhead) p.y = Mathf.Min(Center.y + Max.y - hy, FeetY + ShoulderHeight * 1.30f) + key.B * hy;
+                    p = new Vector3(Center.x, yc + key.B * hy, Center.z) + Right * (xc + key.A * hx) + Normal * Max.z;
                     n = Normal; break;
             }
             normals[i] = n; shell[i] = p; Touch[i] = 1 - key.Lift;
@@ -292,7 +332,8 @@ internal sealed class StandDustPlan
         // Overhead work keeps the hand out to her right, clear of her face.
         // Overhead keeps the hand out to her right, clear of her face; floor and low
         // work keeps it outside her right leg.
-        var body = StandPoint + Right * (Wall && Height != DustHeight.Overhead ? .32f : StandDustPolicy.HandSide(Height));
+        var flatWall = Wall && Height >= DustHeight.Table && Height != DustHeight.Overhead;
+        var body = StandPoint + Right * (flatWall ? .32f : StandDustPolicy.HandSide(Height));
         var elevation = StandDustPolicy.HandleElevation(Height) * Mathf.Deg2Rad;
         var unsafeWeight = new float[count];
         for (var i = 0; i < count; i++)
@@ -302,7 +343,7 @@ internal sealed class StandDustPlan
             var flat = Vector3.ProjectOnPlane(body - contact, Vector3.up);
             if (flat.sqrMagnitude < .0001f) flat = Normal;
             // Wall faces take a flatter handle so its butt end stays clear of her chest.
-            var tilt = Wall && Height != DustHeight.Overhead ? Mathf.Min(elevation, 20f * Mathf.Deg2Rad) : elevation;
+            var tilt = flatWall ? Mathf.Min(elevation, 20f * Mathf.Deg2Rad) : elevation;
             // At and above shoulder height the hand drops below the feathers and the
             // duster angles up, instead of the hand rising to her face.
             var shoulderY = FeetY + ShoulderHeight;
@@ -479,6 +520,10 @@ internal sealed class StandDustDraft : MonoBehaviour
     private StandDustPlan? pendingPlan;
     private float pendingDeadline, arrived;
     internal float ContactError { get; private set; }
+    internal float ReachBend { get; private set; }
+    // Distance from her wrist to the feather fan, measured while she holds the
+    // duster; used to place the wrist for the reach fit.
+    private float featherReach = .48f;
     internal int HandleInside { get; private set; }
     internal int BodyClip { get; private set; }
     internal int StandClip { get; private set; }
@@ -531,7 +576,11 @@ internal sealed class StandDustDraft : MonoBehaviour
                     var lateral = Vector3.ProjectOnPlane(shoulder.position - freeArm.position, axis).normalized;
                     var front = Vector3.Cross(lateral, axis);
                     float x = Vector3.Dot(offset, lateral) / (.16f * scale), z = Vector3.Dot(offset, front) / (.11f * scale);
-                    var ellipse = Mathf.Sqrt(x * x + z * z);
+                    // Rounded ends: a point beyond the neck or below the hips is outside
+                    // once it is clear of the end along the body's axis too.
+                    var along = Vector3.Dot(p - starts[0], axis); var length = Vector3.Distance(starts[0], ends[0]);
+                    var a = (along > length ? along - length : along < 0 ? -along : 0) / (.10f * scale);
+                    var ellipse = Mathf.Sqrt(x * x + z * z + a * a);
                     depth = ellipse < 1 ? offset.magnitude / Mathf.Max(ellipse, 1e-4f) - offset.magnitude : -1f;
                 }
                 if (depth <= deepest) continue;
@@ -797,7 +846,50 @@ internal sealed class StandDustDraft : MonoBehaviour
         var drop = Mathf.Clamp(need, minDrop, Mathf.Max(minDrop, StandDustPolicy.MaxDrop(plan.Height) * legLength));
         var advance = plan.Height <= DustHeight.Low ? .10f : .05f;
         var sway = Mathf.Clamp(Vector3.Dot(focus - plan.Center, plan.Right) * .10f, -.035f, .035f);
-        stance.Shift((forward * advance - Vector3.up * drop + right * sway) * body, forward, right);
+        // Reach fit: when the work is beyond a comfortable arm's length, shift her
+        // hips toward it and dip, then bend from the waist for the rest, instead of
+        // locking the arm short of the display. The hips follow the slow focus
+        // path; the waist follows the strokes more closely.
+        var comfortable = armSpan * .90f;
+        var slowWrist = focus + handleDir * featherReach;
+        var toSlow = slowWrist - shoulder.position;
+        var slowShort = Mathf.Max(0, toSlow.magnitude - comfortable) * carry;
+        var toward = Vector3.ProjectOnPlane(toSlow, Vector3.up);
+        toward = toward.sqrMagnitude > 1e-6f ? toward.normalized : forward;
+        var below = Mathf.Clamp01(-toSlow.normalized.y * 1.5f);
+        // Never step so far that her pelvis meets her own hand: low work keeps the
+        // wrist a forearm's length ahead of her hips and is reached by dipping.
+        var scaleNow = ShoulderHeight / 1.35f;
+        var hipGap = Vector3.ProjectOnPlane(slowWrist - hips.position, Vector3.up).magnitude - .42f * scaleNow;
+        var step = Mathf.Clamp(Mathf.Min(slowShort * .65f, .16f * scaleNow), 0, Mathf.Max(0, hipGap));
+        // Work that comes in under her (a low stroke close to her feet): sit the
+        // hips back from it instead.
+        if (hipGap < 0 && (plan.Height <= DustHeight.Low || slowWrist.y < hips.position.y + .05f * scaleNow)) step = Mathf.Max(hipGap, -.14f * scaleNow) * carry;
+        var dip = Mathf.Min((slowShort - step * .5f) * .70f * below, .16f * legLength);
+        // Close in front of her, a dip would sit her lap on her own hand: keep the
+        // hips above the wrist there and bend from the waist instead.
+        var close = 1 - Mathf.Clamp01((hipGap + .42f * scaleNow) / (.62f * scaleNow));
+        dip = Mathf.Clamp(dip, 0, Mathf.Lerp(dip, Mathf.Max(0, hips.position.y - slowWrist.y - .14f * scaleNow), close));
+        // Step forward only: a sideways step slides her torso under her own arm and
+        // folds it against her side. Sideways reach comes from the lean below.
+        // Sitting back moves straight away from the work.
+        // Work ahead and to her right is reached with the lean alone; stepping in
+        // there still folds the elbow back against her ribs.
+        var lowWork = Mathf.Clamp01((hips.position.y - slowWrist.y) / (.20f * scaleNow));
+        var stepDirection = step >= 0 ? Vector3.Lerp(forward * Mathf.Clamp01((Vector3.Dot(toward, forward) - .80f) / .15f), toward, lowWork) : toward;
+        stance.Shift((forward * advance - Vector3.up * drop + right * sway) * body + stepDirection * step - Vector3.up * dip, forward, right);
+        var reachWrist = Vector3.Lerp(focus, contact, .6f) + handleDir * featherReach;
+        var fromSpine = shoulder.position - spine.position; var toReach = reachWrist - spine.position;
+        var shortfall = Mathf.Max(0, Vector3.Distance(reachWrist, shoulder.position) - comfortable) * carry;
+        var reachFlat = Vector3.ProjectOnPlane(toReach, Vector3.up);
+        if (shortfall > 0 && reachFlat.sqrMagnitude > 1e-6f)
+        {
+            // A pure lean toward the work: rotating about any axis with a vertical
+            // part also twists her chest into her own upper arm.
+            var bend = Mathf.Min(Mathf.Rad2Deg * shortfall / fromSpine.magnitude, Vector3.Angle(fromSpine, toReach), 26f);
+            spine.rotation = Quaternion.AngleAxis(bend, Vector3.Cross(Vector3.up, reachFlat).normalized) * spine.rotation;
+        }
+        ReachBend = shortfall;
 
         // Glance down at the belt loop while reaching for it, then follow the work.
         var look = Vector3.Lerp(belt!.position, Vector3.Lerp(focus, contact, .35f), Ease(.15f, .65f, e));
@@ -892,6 +984,7 @@ internal sealed class StandDustDraft : MonoBehaviour
             tool.localRotation = Quaternion.Slerp(atBelt, Quaternion.identity, Ease(0, .45f, carry));
         }
         var feathers = lent ? Fan(tool!, plume!, normal) : goal;
+        if (lent && carry >= 1) featherReach = Mathf.Clamp(Vector3.Distance(feathers, hand.position), .25f, .70f);
         ContactError = lent && carry >= 1 && touch > .5f ? Vector3.Distance(feathers, goal) : 0f;
         var speed = Mathf.Clamp(stroke.magnitude * 2f, 0, 1.2f);
         if (lent) DusterPlume.Bend(plume!, tool!, stroke.sqrMagnitude > .0001f ? stroke.normalized : Vector3.zero, speed, touch, carry);

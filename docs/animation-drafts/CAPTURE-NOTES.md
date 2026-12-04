@@ -86,3 +86,21 @@ Measured in the full muted run (all 15 displays; structural checks passed; no so
 - **Draw and stow:** no duster points inside her legs on any display. While she takes the duster her elbow comes within 2–3 cm of the side of the torso model. The top of her upper arm still registers 4–6 cm against the shoulder end of the oval; it does that in her idle pose too, so it is a limit of the model.
 - **Work:** unchanged from 0.4.44. Contact error is about 0 on the stands, helmet, ward, lava lantern and pot.
 - **Still open:** crystal wall reach (median 12 cm), and dedicated passes for the armor stand, Asksvin skeleton and Raven adornment.
+
+## 0.4.46 reach fit and remaining displays
+
+Most remaining contact errors had one cause: the stroke was beyond her arm. Her lean and crouch were fixed per height band, so her arm locked straight short of the display. A per-frame reach fit now shifts her weight toward work that is out of reach, dips for low work and bends from the waist.
+
+Measurements during the change found these problems, each now fixed:
+- A sideways step slid her torso under her own arm.
+- At table height the sit-back pulled her arm across her body.
+- A twisting waist bend turned her chest into her upper arm.
+- A dip sat her lap on her own hand.
+
+The Raven adornment juts 3 m out from its wall, so it is now dusted along its side. On a display larger than the stroke window, the window moves to where most of the surface is, which keeps the strokes off empty air. The torso model's ends are rounded; they had reported a hand beyond her neck as inside her (22 cm on the Asksvin skeleton). The recorder checks the duster stem against the display mesh; the old bounding-box count over-reported on open shapes.
+
+Measured in the full muted run (all 15 displays; structural checks passed; no sound while unmuted):
+- **Contact:** median error 0 cm on every display. The largest single-frame errors are 4.4 cm (Asksvin skeleton) and 3.8 cm (wall shield).
+  - Before: crystal wall 12 / 22 cm, Raven 14 / 34 cm, armor stand 6 / 17 cm, treasure chest 0 / 16 cm.
+- **Duster stem through the display mesh:** none, on any display.
+- **Self-clipping:** 6 cm or less everywhere, all brief. The table sword's handoff elbow reads 6 cm. Treasure chest feathers pass her left thigh by 6 cm for 2 frames on its far-left stroke.

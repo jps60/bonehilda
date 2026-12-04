@@ -94,7 +94,7 @@ internal static class StandDustCapture
         camera.cullingMask = 1 << Layer; camera.orthographic = true;
         var target = new RenderTexture(480, 540, 24); camera.targetTexture = target;
         var image = new Texture2D(1440, 540, TextureFormat.RGB24, false);
-        var measurements = new List<string> { "scene,time,touch,contactErrorMetres,handlePointsInsideBounds,handX,handY,handZ,tipX,tipY,tipZ,headX,headY,headZ,elbowX,elbowY,elbowZ,bodyClipPoints,standInsideDisplay,bodyClipDetail" };
+        var measurements = new List<string> { "scene,time,touch,contactErrorMetres,handlePointsInsideBounds,handX,handY,handZ,tipX,tipY,tipZ,headX,headY,headZ,elbowX,elbowY,elbowZ,bodyClipPoints,standInsideDisplay,bodyClipDetail,stemThroughDisplay" };
         string Point(Vector3 v) => string.Join(",", new[] { v.x, v.y, v.z }.Select(c => c.ToString("F4", CultureInfo.InvariantCulture)));
         var plans = new List<string>();
         var checkedStructure = false;
@@ -153,6 +153,36 @@ internal static class StandDustCapture
             plans.Add(scene.Name + ": " + describe);
             if (!(bool)AccessTools.Method(draftType, "BeginNow").Invoke(dust, new object[] { piece, plan, seed }))
                 throw new Exception("Could not begin stand dust review " + scene.Name);
+            // The display's own surface, for checking that the duster stem never passes
+            // through it (the plan's bounding box over-reports on open or irregular
+            // displays such as skeletons and dressed armor stands).
+            var surfaces = new List<Collider>();
+            var geometry = AccessTools.Method(plan.GetType(), "Geometry");
+            foreach (var rend in obj.GetComponentsInChildren<Renderer>().Where(r => r.enabled && r.gameObject.activeInHierarchy && (r is MeshRenderer || r is SkinnedMeshRenderer) && !r.name.StartsWith("BH_")))
+            {
+                var args = new object?[] { rend, null, null, null };
+                if (!(bool)geometry.Invoke(null, args)) continue;
+                var m = (Matrix4x4)args[2]!;
+                var surface = new GameObject("BH_TestSurface") { layer = 2 };
+                surface.transform.position = m.MultiplyPoint3x4(Vector3.zero); surface.transform.rotation = m.rotation; surface.transform.localScale = m.lossyScale;
+                var meshCollider = surface.AddComponent<MeshCollider>(); meshCollider.sharedMesh = (Mesh)args[1]!; meshCollider.enabled = false;
+                surfaces.Add(meshCollider); staged.Add(surface);
+            }
+            if (surfaces.Count == 0) surfaces.AddRange(obj.GetComponentsInChildren<Collider>().Where(c => c.enabled && !c.isTrigger));
+            int StemThrough()
+            {
+                var held = (Transform)AccessTools.Property(duster.GetType(), "Tool").GetValue(duster, null);
+                if (!held || held.parent == null || held.parent.name != "BH_DusterGrip") return 0;
+                Vector3 a = held.TransformPoint(Vector3.up * -.06f), b = held.TransformPoint(Vector3.up * .22f);
+                var hits = 0;
+                foreach (var c in surfaces)
+                {
+                    var was = c.enabled; c.enabled = true;
+                    if (c.Raycast(new Ray(a, b - a), out _, (b - a).magnitude) || c.Raycast(new Ray(b, a - b), out _, (b - a).magnitude)) hits++;
+                    c.enabled = was;
+                }
+                return hits;
+            }
             var total = (float)AccessTools.Field(plan.GetType(), "Total").GetValue(plan);
             var frames = Mathf.CeilToInt((total + .3f) * Fps);
             var top = Mathf.Max(Bounds(obj).max.y, worker.transform.position.y + 1.9f);
@@ -178,7 +208,7 @@ internal static class StandDustCapture
                     Point(animator.GetBoneTransform(HumanBodyBones.RightLowerArm).position - origin),
                     AccessTools.Property(draftType, "BodyClip").GetValue(dust, null).ToString(),
                     AccessTools.Property(draftType, "StandClip").GetValue(dust, null).ToString(),
-                    (string)AccessTools.Property(draftType, "BodyClipDetail").GetValue(dust, null) }));
+                    (string)AccessTools.Property(draftType, "BodyClipDetail").GetValue(dust, null), StemThrough().ToString() }));
                 foreach (var g in staged.Concat(new[] { worker, platform })) foreach (var t in g.GetComponentsInChildren<Transform>(true)) t.gameObject.layer = Layer;
                 var focus = (worker.transform.position + Vector3.up * 1.0f + Bounds(obj).center) * .5f;
                 var f = Vector3.ProjectOnPlane(center - worker.transform.position, Vector3.up).normalized; var r = Vector3.Cross(Vector3.up, f);

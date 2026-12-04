@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.4.46
+
+- Stand dusting reach fit: when the work is beyond a comfortable arm's length, she shifts her weight toward it and bends from the waist instead of locking her arm short of the display.
+  - She steps in only for work in front of her, because stepping toward work at her side folds her elbow against her ribs.
+  - She dips for low work, but never so far that her lap meets her own hand.
+  - When low work comes in under her, she sits her hips back.
+  - The waist bend is a pure lean, with no twist into her own arm.
+- Displays larger than her stroke window are worked where most of their surface is. On an open carving the centre of its bounds can be empty air.
+- Carvings that jut far out from their wall (the Raven adornment) are dusted along their long side, not on the tip.
+- Low wall faces are wiped from shin height up, with the usual low-work handle angle.
+- The self-clipping body model rounds off the ends of the torso. Before, a hand beyond her neck or a forearm below her hips counted as inside her.
+- Recordings check the duster stem against the display's own mesh rather than its bounding box. The box over-reported on skeletons, dressed armor stands and carvings.
+
 ## 0.4.45
 
 - The duster loop goes back to her left hip; her hammer hangs on the right.
