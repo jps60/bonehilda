@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.4.44
+
+- Stand dusting gives the skeleton room to move:
+  - The duster loop moves to her right hip, so she draws and stows it from her own side instead of reaching through her pelvis.
+  - The carry lifts straight up off the hip before swinging out to the work.
+  - She keeps her front toe clear and stands farther back at most heights.
+  - Floor and low displays sit off her right side, so her arm hangs outside her leg.
+  - Over-head work: she reaches up and out to the right of her face, angling the duster up rather than holding it like a trumpet at her mouth.
+  - At walls she stays upright rather than leaning in.
+  - At and above shoulder height her hand drops below the feathers.
+  - When she works across her body her torso turns further toward the work.
+- The arm solve checks the elbow, forearm, hand and duster against a simple body (oval torso, head, thighs) and swings the elbow outward when they would pass through her.
+- Recordings measure self-clipping and whether her own legs stand inside the display. Structural checks now run after the first recording, so they no longer disturb it.
+
 ## 0.4.43
 
 - Fix the review recordings: each frame is now its own engine frame. Unity skins meshes once per frame, so the old recorder showed the dress and body lagging the bones and duster, which read as jumpy, separating clothes. Shoo and sweep recordings had the same fault.

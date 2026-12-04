@@ -88,7 +88,10 @@ internal sealed class StandDustPlan
         plan.Shape = StandDustPolicy.Shape(2 * half.x, 2 * half.y, 2 * half.z, roundness);
         plan.Family = family >= 0 && family < StandDustPolicy.FamilyCount ? (DustFamily)family
             : StandDustPolicy.Choose(plan.Mount, plan.Height, plan.Shape, seed);
-        var stand0 = plan.Center + normal * (half.z + StandDustPolicy.Standoff(plan.Height)) - plan.Right * .12f;
+        // Her idle stride puts the front foot well ahead of her root; keep that toe
+        // clear. Scaled from shoulder height so every client derives the same spot.
+        var toe = shoulderHeight * .28f;
+        var stand0 = plan.Center + normal * (half.z + Mathf.Max(StandDustPolicy.Standoff(plan.Height) + StandDustPolicy.WallStandoff(plan.Wall, plan.Height), toe + .16f)) - plan.Right * StandDustPolicy.SideStep(plan.Height);
         plan.FeetY = Floor(stand0, piece, guessFeet);
         plan.StandPoint = new Vector3(stand0.x, plan.FeetY, stand0.z);
         plan.Height = StandDustPolicy.Height(height0 - plan.FeetY, shoulderHeight);
@@ -103,6 +106,9 @@ internal sealed class StandDustPlan
     }
 
     internal bool Upright;
+    // A face on a wall (wall stands, adornments, crystal walls), not an item
+    // standing upright on a floor or table stand.
+    internal bool Wall => Mount == DustMount.Vertical && !Upright;
 
     private void Frame(List<Vector3> points, Vector3 normal)
     {
@@ -283,7 +289,10 @@ internal sealed class StandDustPlan
         // Handle: from the feathers back toward her right side at a band-specific
         // elevation, so the hand stays low and relaxed. The hand leads the
         // feathers along a stroke. Blocked handles tip toward the face normal.
-        var body = StandPoint + Right * .20f;
+        // Overhead work keeps the hand out to her right, clear of her face.
+        // Overhead keeps the hand out to her right, clear of her face; floor and low
+        // work keeps it outside her right leg.
+        var body = StandPoint + Right * (Wall && Height != DustHeight.Overhead ? .32f : StandDustPolicy.HandSide(Height));
         var elevation = StandDustPolicy.HandleElevation(Height) * Mathf.Deg2Rad;
         var unsafeWeight = new float[count];
         for (var i = 0; i < count; i++)
@@ -292,7 +301,13 @@ internal sealed class StandDustPlan
             var contact = Surface[i] + n * (Clearance + LiftDistance * (1 - Touch[i]));
             var flat = Vector3.ProjectOnPlane(body - contact, Vector3.up);
             if (flat.sqrMagnitude < .0001f) flat = Normal;
-            var preferred = (flat.normalized * Mathf.Cos(elevation) + Vector3.up * Mathf.Sin(elevation)).normalized;
+            // Wall faces take a flatter handle so its butt end stays clear of her chest.
+            var tilt = Wall && Height != DustHeight.Overhead ? Mathf.Min(elevation, 20f * Mathf.Deg2Rad) : elevation;
+            // At and above shoulder height the hand drops below the feathers and the
+            // duster angles up, instead of the hand rising to her face.
+            var shoulderY = FeetY + ShoulderHeight;
+            tilt = Mathf.Lerp(tilt, Mathf.Min(tilt, -25f * Mathf.Deg2Rad), Mathf.InverseLerp(shoulderY - .20f, shoulderY + .20f, contact.y));
+            var preferred = (flat.normalized * Mathf.Cos(tilt) + Vector3.up * Mathf.Sin(tilt)).normalized;
             var along = Surface[Mathf.Min(count - 1, i + 2)] - Surface[Mathf.Max(0, i - 2)];
             along = Vector3.ProjectOnPlane(along, n) * (Rate / 4f);
             var lead = Vector3.ClampMagnitude(along * .30f, .22f) * Touch[i];
@@ -453,6 +468,7 @@ internal sealed class StandDustDraft : MonoBehaviour
     private FeatherDuster duster = null!;
     private Transform spine = null!, head = null!, shoulder = null!, elbow = null!, hand = null!;
     private Transform freeArm = null!, freeElbow = null!, freeHand = null!, freeThigh = null!, freeKnee = null!;
+    private Transform hips = null!, rightThigh = null!, rightKnee = null!, leftFoot = null!, rightFoot = null!;
     private DustingStance stance = null!;
     private Quaternion spineRest, headRest, shoulderRest, elbowRest, handRest, freeArmRest, freeElbowRest, freeHandRest;
     private bool posed, lent;
@@ -464,6 +480,72 @@ internal sealed class StandDustDraft : MonoBehaviour
     private float pendingDeadline, arrived;
     internal float ContactError { get; private set; }
     internal int HandleInside { get; private set; }
+    internal int BodyClip { get; private set; }
+    internal int StandClip { get; private set; }
+
+    private static Vector3 Cubic(Vector3 a, Vector3 c1, Vector3 c2, Vector3 b, float t)
+        => Bezier(Vector3.Lerp(a, c1, t), Vector3.Lerp(c1, c2, t), Vector3.Lerp(c2, b, t), t);
+
+    private static Vector3 Bezier(Vector3 a, Vector3 control, Vector3 b, float t)
+        => Vector3.Lerp(Vector3.Lerp(a, control, t), Vector3.Lerp(control, b, t), t);
+
+    // Points along the forearm, hand and duster that must stay outside her body.
+    private Vector3[] ArmPoints(Transform? tool)
+    {
+        var list = new List<Vector3> { elbow.position, Vector3.Lerp(elbow.position, hand.position, .33f),
+            Vector3.Lerp(elbow.position, hand.position, .66f), hand.position,
+            Vector3.Lerp(shoulder.position, elbow.position, .6f) };
+        if (tool)
+            for (var k = 1; k <= 5; k++) list.Add(tool!.TransformPoint(Vector3.up * (.09f * k)));
+        return list.ToArray();
+    }
+
+    private static Vector3 Closest(Vector3 p, Vector3 a, Vector3 b)
+    {
+        var ab = b - a; var t = Mathf.Clamp01(Vector3.Dot(p - a, ab) / Mathf.Max(1e-6f, ab.sqrMagnitude));
+        return a + ab * t;
+    }
+
+    // Deepest penetration of any point into a simple body model (torso and
+    // pelvis capsule, head sphere, thigh capsules), and the direction out.
+    private int lastPart;
+    internal string BodyClipDetail { get; private set; } = "";
+    private float Penetration(Vector3[] points, float scale, out Vector3 away)
+    {
+        var outward = transform.right; var deepest = 0f;
+        var neck = head.position - Vector3.up * (.12f * scale);
+        var crown = head.position + Vector3.up * (.05f * scale);
+        var starts = new[] { hips.position, crown, rightThigh.position, freeThigh.position };
+        var ends = new[] { neck, crown, rightKnee.position, freeKnee.position };
+        var radii = new[] { .15f, .13f, .08f, .08f };
+        foreach (var p in points)
+            for (var part = 0; part < starts.Length; part++)
+            {
+                var offset = p - Closest(p, starts[part], ends[part]);
+                var depth = radii[part] * scale - offset.magnitude;
+                if (part == 0 && offset.sqrMagnitude > 1e-8f)
+                {
+                    // Her torso is an oval, shallower front to back than side to
+                    // side: an arm reaching across the front of her chest is clear.
+                    var axis = (ends[0] - starts[0]).normalized;
+                    var lateral = Vector3.ProjectOnPlane(shoulder.position - freeArm.position, axis).normalized;
+                    var front = Vector3.Cross(lateral, axis);
+                    float x = Vector3.Dot(offset, lateral) / (.16f * scale), z = Vector3.Dot(offset, front) / (.11f * scale);
+                    var ellipse = Mathf.Sqrt(x * x + z * z);
+                    depth = ellipse < 1 ? offset.magnitude / Mathf.Max(ellipse, 1e-4f) - offset.magnitude : -1f;
+                }
+                if (depth <= deepest) continue;
+                deepest = depth; lastPart = part;
+                var flat = Vector3.ProjectOnPlane(offset, Vector3.up);
+                // Torso hits push the elbow out to her right side along the shoulder
+                // line; pushing it straight out from the spine walked it round to the
+                // front of her chest.
+                outward = part == 0 ? Vector3.ProjectOnPlane(shoulder.position - freeArm.position, Vector3.up).normalized
+                    : flat.sqrMagnitude > 1e-6f ? flat.normalized : transform.right;
+            }
+        away = outward;
+        return deepest;
+    }
     internal StandDustPlan? Plan => plan;
     internal static string LastDiagnostic = "";
 
@@ -494,6 +576,9 @@ internal sealed class StandDustDraft : MonoBehaviour
         freeArm = animator.GetBoneTransform(HumanBodyBones.LeftUpperArm); freeElbow = animator.GetBoneTransform(HumanBodyBones.LeftLowerArm);
         freeHand = animator.GetBoneTransform(HumanBodyBones.LeftHand); freeThigh = animator.GetBoneTransform(HumanBodyBones.LeftUpperLeg);
         freeKnee = animator.GetBoneTransform(HumanBodyBones.LeftLowerLeg);
+        hips = animator.GetBoneTransform(HumanBodyBones.Hips);
+        rightThigh = animator.GetBoneTransform(HumanBodyBones.RightUpperLeg); rightKnee = animator.GetBoneTransform(HumanBodyBones.RightLowerLeg);
+        leftFoot = animator.GetBoneTransform(HumanBodyBones.LeftFoot); rightFoot = animator.GetBoneTransform(HumanBodyBones.RightFoot);
         stance = new DustingStance(animator);
     }
 
@@ -654,7 +739,6 @@ internal sealed class StandDustDraft : MonoBehaviour
         // first stroke (or back down from the last one).
         var e = Mathf.Clamp01(Mathf.Min(elapsed / StandDustPolicy.Settle, (plan.Total - elapsed) / StandDustPolicy.Recover));
         const float grab = StandDustPolicy.Grab;
-        var armWeight = Ease(0, grab, e);
         var carry = Ease(grab, 1, e);
         var body = Ease(0, 1, e);
         var holding = e >= grab;
@@ -679,9 +763,14 @@ internal sealed class StandDustDraft : MonoBehaviour
         // along a stroke, and shift weight toward the side being worked.
         var forward = transform.forward; var right = transform.right;
         var flat = Vector3.ProjectOnPlane(focus - spine.position, Vector3.up);
-        var yaw = Mathf.Clamp(Vector3.SignedAngle(forward, flat, Vector3.up), -30f, 30f) * .55f;
+        // Turn the torso toward the work rather than reaching across her chest.
+        // Work on her left (across her body) gets the fuller turn.
+        var bearing = Vector3.SignedAngle(forward, flat, Vector3.up);
+        var yaw = Mathf.Clamp(bearing, -45f, 40f) * (bearing < 0 ? 1f : .85f);
         yaw += Mathf.Clamp(Vector3.Dot(stroke, right) * 4f, -3.5f, 3.5f);
-        var lean = StandDustPolicy.Lean(plan.Height);
+        // Wall faces at working height are dusted upright, not leaning into the wall.
+        var lean = plan.Wall && plan.Height >= DustHeight.Table && plan.Height != DustHeight.Overhead
+            ? Mathf.Min(StandDustPolicy.Lean(plan.Height), 5f) : StandDustPolicy.Lean(plan.Height);
         var torso = Quaternion.AngleAxis(yaw * body, Vector3.up) * Quaternion.AngleAxis(lean * body, right);
         spine.rotation = torso * spine.rotation;
 
@@ -733,19 +822,49 @@ internal sealed class StandDustDraft : MonoBehaviour
         var grabRotation = Quaternion.FromToRotation(work * socketRotation * Vector3.up, beltUp) * work;
         var grabWrist = belt.position - grabRotation * socketOffset;
 
-        // Carry: rise first, tip the feathers over later, along a slight arc.
-        var wristTarget = Vector3.Lerp(grabWrist, workWrist, Ease(0, .80f, carry))
-            + (Vector3.up * .08f + forward * .04f) * Mathf.Sin(Mathf.PI * carry);
-        var handTarget = Quaternion.Slerp(grabRotation, work, Ease(.25f, 1f, carry));
-        var workPole = plan.Height == DustHeight.Overhead ? right * .85f - forward * .25f - Vector3.up * .25f
-            : right * .92f - Vector3.up * .36f - forward * .46f;
-        var pole = Vector3.Lerp(right * .9f + forward * .35f - Vector3.up * .2f, workPole, carry);
-        hand.rotation = handTarget;
-        DustingStance.Reach(shoulder, elbow, hand.position, wristTarget, pole, 1f);
-        hand.rotation = handTarget;
-        shoulder.localRotation = Quaternion.Slerp(shoulderRest, shoulder.localRotation, armWeight);
-        elbow.localRotation = Quaternion.Slerp(elbowRest, elbow.localRotation, armWeight);
-        hand.localRotation = Quaternion.Slerp(handRest, hand.localRotation, armWeight);
+        // The belt loop sits on her right hip. The reach runs down her own side to
+        // it, and the carry swings forward and up from that hip before tipping the
+        // feathers over, so the arm and duster stay outside her pelvis and legs.
+        var scale = ShoulderHeight / 1.35f;
+        var restWrist = hand.position; var restHand = hand.rotation;
+        var reach = Ease(0, grab, e);
+        var front = hips.position + forward * (.40f * scale);
+        var reachControl = Vector3.Lerp(restWrist, grabWrist, .5f) + right * (.06f * scale) + forward * (.08f * scale);
+        // Her right leg leads in her stance: lift straight up and out from the hip
+        // before going forward, so the hanging feathers clear the front thigh.
+        var carryControl = grabWrist + Vector3.up * (.42f * scale) + right * (.10f * scale);
+        Vector3 wristTarget; Quaternion handTarget;
+        if (!holding)
+        {
+            wristTarget = Bezier(restWrist, reachControl, grabWrist, reach);
+            handTarget = Quaternion.Slerp(restHand, grabRotation, Ease(.35f, 1f, reach));
+        }
+        else
+        {
+            // Two bends: up and out from the hip, then in to the work from the front
+            // and right, so neither carry nor stow crosses her torso.
+            var approach = workWrist + (forward * .14f + right * .16f) * scale;
+            wristTarget = Cubic(grabWrist, carryControl, approach, workWrist, Ease(0, .90f, carry));
+            handTarget = Quaternion.Slerp(grabRotation, work, Ease(.12f, .90f, carry));
+        }
+        var workPole = plan.Height == DustHeight.Overhead ? right * .95f - forward * .10f - Vector3.up * .15f
+            : right * 1.0f - Vector3.up * .45f - forward * .08f;
+        var pole = Vector3.Lerp(right * .90f - forward * .30f - Vector3.up * .10f, workPole, carry);
+        // Solve, then swing the elbow away from any part of her body the arm or
+        // duster would pass through, and solve again.
+        for (var attempt = 0; attempt < 4; attempt++)
+        {
+            hand.rotation = handTarget;
+            DustingStance.Reach(shoulder, elbow, hand.position, wristTarget, pole, 1f);
+            hand.rotation = handTarget;
+            var depth = Penetration(ArmPoints(lent ? tool : null), scale, out var away);
+            if (depth <= .005f) break;
+            pole = (pole.normalized + away * (1.2f + attempt)).normalized;
+        }
+        var armBlend = holding ? 1f : Ease(0, .25f, reach);
+        shoulder.localRotation = Quaternion.Slerp(shoulderRest, shoulder.localRotation, armBlend);
+        elbow.localRotation = Quaternion.Slerp(elbowRest, elbow.localRotation, armBlend);
+        hand.localRotation = Quaternion.Slerp(handRest, hand.localRotation, armBlend);
 
         if (lent)
         {
@@ -753,7 +872,7 @@ internal sealed class StandDustDraft : MonoBehaviour
             // exactly as it hangs from the belt.
             var atBelt = Quaternion.Inverse(grabRotation * socketRotation) * belt.rotation;
             tool!.localPosition = Vector3.zero;
-            tool.localRotation = Quaternion.Slerp(atBelt, Quaternion.identity, Ease(0, .55f, carry));
+            tool.localRotation = Quaternion.Slerp(atBelt, Quaternion.identity, Ease(0, .45f, carry));
         }
         var feathers = lent ? Fan(tool!, plume!, normal) : goal;
         ContactError = lent && carry >= 1 && touch > .5f ? Vector3.Distance(feathers, goal) : 0f;
@@ -764,6 +883,23 @@ internal sealed class StandDustDraft : MonoBehaviour
         var inside = 0;
         if (lent) for (var k = 0; k <= 5; k++) if (plan.Inside(tool!.TransformPoint(Vector3.up * (.04f * k)), .01f)) inside++;
         HandleInside = inside;
+        // Self-clipping: arm and duster points inside her body; and her own legs
+        // and hips inside the display she is cleaning.
+        var points = ArmPoints(lent ? tool : null);
+        var clips = 0;
+        var detail = new System.Text.StringBuilder();
+        for (var k = 0; k < points.Length; k++)
+        {
+            lastPart = -1; var depth = Penetration(new[] { points[k] }, scale, out _);
+            if (depth <= .01f) continue;
+            clips++; detail.Append(k).Append('@').Append("THRL"[lastPart]).Append(Mathf.RoundToInt(depth * 100)).Append(' ');
+        }
+        BodyClipDetail = detail.ToString().Trim();
+        BodyClip = clips;
+        var standing = 0;
+        foreach (var bone in new[] { hips, freeKnee, rightKnee, leftFoot, rightFoot })
+            if (bone && plan.Inside(bone.position, -.04f)) standing++;
+        StandClip = standing;
 
         if (lastTouch > .5f && touch <= .5f && stroke.sqrMagnitude > .0001f) duster.Dust?.Puff(feathers, stroke.normalized);
         lastTouch = touch;

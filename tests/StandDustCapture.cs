@@ -94,7 +94,7 @@ internal static class StandDustCapture
         camera.cullingMask = 1 << Layer; camera.orthographic = true;
         var target = new RenderTexture(480, 540, 24); camera.targetTexture = target;
         var image = new Texture2D(1440, 540, TextureFormat.RGB24, false);
-        var measurements = new List<string> { "scene,time,touch,contactErrorMetres,handlePointsInsideBounds,handX,handY,handZ,tipX,tipY,tipZ,headX,headY,headZ,elbowX,elbowY,elbowZ" };
+        var measurements = new List<string> { "scene,time,touch,contactErrorMetres,handlePointsInsideBounds,handX,handY,handZ,tipX,tipY,tipZ,headX,headY,headZ,elbowX,elbowY,elbowZ,bodyClipPoints,standInsideDisplay,bodyClipDetail" };
         string Point(Vector3 v) => string.Join(",", new[] { v.x, v.y, v.z }.Select(c => c.ToString("F4", CultureInfo.InvariantCulture)));
         var plans = new List<string>();
         var checkedStructure = false;
@@ -154,8 +154,6 @@ internal static class StandDustCapture
             if (!(bool)AccessTools.Method(draftType, "BeginNow").Invoke(dust, new object[] { piece, plan, seed }))
                 throw new Exception("Could not begin stand dust review " + scene.Name);
             var total = (float)AccessTools.Field(plan.GetType(), "Total").GetValue(plan);
-            if (!checkedStructure) { yield return Structure(worker, dust, duster, data, total, piece, scene); checkedStructure = true;
-                AccessTools.Method(draftType, "BeginNow").Invoke(dust, new object[] { piece, plan, seed }); }
             var frames = Mathf.CeilToInt((total + .3f) * Fps);
             var top = Mathf.Max(Bounds(obj).max.y, worker.transform.position.y + 1.9f);
             var wide = Mathf.Max(1.15f, (top - origin.y) * .5f + .25f);
@@ -177,7 +175,10 @@ internal static class StandDustCapture
                     Point(animator.GetBoneTransform(HumanBodyBones.RightHand).position - origin),
                     Point(((Transform)AccessTools.Property(duster.GetType(), "Tool").GetValue(duster, null)).TransformPoint(Vector3.up * .5f) - origin),
                     Point(animator.GetBoneTransform(HumanBodyBones.Head).position - origin),
-                    Point(animator.GetBoneTransform(HumanBodyBones.RightLowerArm).position - origin) }));
+                    Point(animator.GetBoneTransform(HumanBodyBones.RightLowerArm).position - origin),
+                    AccessTools.Property(draftType, "BodyClip").GetValue(dust, null).ToString(),
+                    AccessTools.Property(draftType, "StandClip").GetValue(dust, null).ToString(),
+                    (string)AccessTools.Property(draftType, "BodyClipDetail").GetValue(dust, null) }));
                 foreach (var g in staged.Concat(new[] { worker, platform })) foreach (var t in g.GetComponentsInChildren<Transform>(true)) t.gameObject.layer = Layer;
                 var focus = (worker.transform.position + Vector3.up * 1.0f + Bounds(obj).center) * .5f;
                 var f = Vector3.ProjectOnPlane(center - worker.transform.position, Vector3.up).normalized; var r = Vector3.Cross(Vector3.up, f);
@@ -198,6 +199,16 @@ internal static class StandDustCapture
             data.Set("BH_standDustStart", 0L);
             AccessTools.Method(draftType, "LateUpdate").Invoke(dust, null);
             Debug.Log("STAND DUST CAPTURE " + scene.Name + " frames=" + frames);
+            // Structural checks swap and re-dress the display, so they run after the
+            // first recording rather than disturbing its planned path.
+            if (!checkedStructure)
+            {
+                AccessTools.Method(draftType, "BeginNow").Invoke(dust, new object[] { piece, plan, seed });
+                yield return Structure(worker, dust, duster, data, total, piece, scene); checkedStructure = true;
+                AccessTools.Method(draftType, "Update").Invoke(dust, null);
+                data.Set("BH_standDustStart", 0L);
+                AccessTools.Method(draftType, "LateUpdate").Invoke(dust, null);
+            }
             Cleanup(staged);
             yield return null;
         }
@@ -206,7 +217,8 @@ internal static class StandDustCapture
         RenderTexture.active = null; camera.targetTexture = null; target.Release();
         UnityEngine.Object.Destroy(image); UnityEngine.Object.Destroy(target); UnityEngine.Object.Destroy(camera.gameObject);
         UnityEngine.Object.Destroy(key.gameObject); UnityEngine.Object.Destroy(platform);
-        ZNetScene.instance.Destroy(worker); ZNetScene.instance.Destroy(coffin);
+        // The coffin can already be gone with its bound maid; a throw here left the probe running.
+        foreach (var leftover in new[] { worker, coffin }) if (leftover) { try { ZNetScene.instance.Destroy(leftover); } catch (Exception ex) { Debug.Log("STAND DUST cleanup: " + ex.Message); } }
         Debug.Log("STAND DUST CAPTURE COMPLETE " + output);
     }
 

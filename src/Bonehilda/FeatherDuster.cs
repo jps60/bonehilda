@@ -56,8 +56,10 @@ internal sealed class FeatherDuster : MonoBehaviour
         dust = FeatherDust.Create(transform);
         var hips = animator.GetBoneTransform(HumanBodyBones.Hips);
         belt = Visuals.Child(hips, "BH_DusterLoop");
-        belt.position = hips.position - transform.right * .22f + Vector3.up * .15f;
-        belt.rotation = Quaternion.FromToRotation(Vector3.up, -Vector3.up - transform.right * .19f - transform.forward * .15f);
+        // Right hip, ahead of the belted hammer: the duster hand draws it from its
+        // own side instead of reaching across her pelvis.
+        belt.position = hips.position + transform.right * .25f + transform.forward * .04f + Vector3.up * .13f;
+        belt.rotation = Quaternion.FromToRotation(Vector3.up, -Vector3.up + transform.right * .32f - transform.forward * .12f);
         tool = new GameObject("BH_FeatherDuster").transform;
         // Share the dress's matte material rather than inheriting the chest's
         // building shader and its rain/noise sheen on the pale feathers.

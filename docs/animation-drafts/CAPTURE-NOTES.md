@@ -55,3 +55,23 @@ Other displays after the shared fixes (median / max error while touching):
 - Asksvin skeleton: 7 / 32 cm. Same handle metric issue.
 - Raven adornment: 1 / 17 cm. Same handle metric issue.
 Those last three still need dedicated passes.
+
+## 0.4.44 room to move
+
+Review feedback on 0.4.43:
+- The floor axe arm went into her body.
+- The over-head helmet pose looked wrong.
+- The lava lantern clipped.
+- Most displays reached through the pelvis for the duster.
+
+Fixes: the loop moved to the right hip, she stands clear of her front toe, low work sits to her right, the over-head reach was rebuilt, walls are dusted upright, and the arm solve avoids her body. Each frame now records arm/duster points inside a simple body model, using the format `point@part` + depth in cm, where T = torso, H = head, R/L = thigh.
+
+Per display:
+- **Helmet:** clean.
+- **Table sword, floor axe, low shield, lava lantern, pot:** at most one point, mostly her hand resting on her hip at the loop.
+- **Wall shield and wall sword:** hand grazes the chest by up to 5–6 cm, briefly, as the first stroke begins.
+- **Over-head wall shield:** upper arm brushes the chest in part of the stroke.
+
+Still open:
+- **Crystal wall:** reach falls short (median contact error 12 cm).
+- **Armor stand, Asksvin skeleton, Raven adornment:** handle near the display bounds; need dedicated passes.

@@ -664,6 +664,6 @@ static IEnumerable<(string Name, bool Passed)> StandDustChecks()
         var reset = keys.Zip(keys.Skip(1), (a, b) => (a, b)).Where(s => s.a.Lift > .5f && s.b.Lift > .5f).Select(s => s.b.Time - s.a.Time).DefaultIfEmpty(0).Max();
         return work > reset;
     }));
-    yield return ("floor work crouches deepest and overhead leans back",
-        StandDustPolicy.MaxDrop(DustHeight.Floor) > StandDustPolicy.MaxDrop(DustHeight.Low) && StandDustPolicy.Lean(DustHeight.Overhead) < 0);
+    yield return ("floor work crouches deepest and overhead does not lean in",
+        StandDustPolicy.MaxDrop(DustHeight.Floor) > StandDustPolicy.MaxDrop(DustHeight.Low) && StandDustPolicy.Lean(DustHeight.Overhead) <= 0);
 }

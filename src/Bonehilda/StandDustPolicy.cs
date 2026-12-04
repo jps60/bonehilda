@@ -241,21 +241,38 @@ internal static class StandDustPolicy
     // shallow at table height so the hand stays near the chest, below for overhead.
     internal static float HandleElevation(DustHeight height) => height switch
     {
-        DustHeight.Floor => 62f, DustHeight.Low => 48f, DustHeight.Table => 30f, DustHeight.Chest => 16f, _ => -22f
+        DustHeight.Floor => 62f, DustHeight.Low => 40f, DustHeight.Table => 30f, DustHeight.Chest => 16f, _ => -20f
     };
 
-    // Standoff from the near face, by band. Closer overhead lets the arm rise
-    // without the duster tipping back over her head.
+    // Standoff from the near face to her root, by band: enough room for the lean,
+    // the arm and a 50 cm duster. The plan also keeps her front toe clear.
     internal static float Standoff(DustHeight height) => height switch
     {
-        DustHeight.Floor => .50f, DustHeight.Low => .52f, DustHeight.Table => .84f,
-        DustHeight.Chest => .76f, _ => .56f
+        DustHeight.Floor => .72f, DustHeight.Low => .80f, DustHeight.Table => .76f,
+        DustHeight.Chest => .80f, _ => 1.00f
     };
 
     // Torso lean in degrees (negative leans back) and the knee drop as a fraction of leg length.
+    // Wall-mounted faces: further back at working heights so the level duster
+    // fits between her and the wall, closer overhead so she can reach up to it.
+    internal static float WallStandoff(bool vertical, DustHeight height)
+        => !vertical ? 0f : height == DustHeight.Overhead ? -.10f : height >= DustHeight.Table ? .06f : 0f;
+
+    // How far she stands to the left of the display's centre, so it sits off her
+    // working (right) side; low work needs the most so her arm hangs outside her leg.
+    internal static float SideStep(DustHeight height) => height switch
+    {
+        DustHeight.Floor => .28f, DustHeight.Low => .24f, DustHeight.Table => .15f, DustHeight.Overhead => .16f, _ => .12f
+    };
+    // Where the handle aims, to the right of her root: hip-wide for low work, out
+    // past her face overhead.
+    internal static float HandSide(DustHeight height) => height switch
+    {
+        DustHeight.Floor => .40f, DustHeight.Low => .36f, DustHeight.Table => .28f, DustHeight.Overhead => .40f, _ => .20f
+    };
     internal static float Lean(DustHeight height) => height switch
     {
-        DustHeight.Floor => 34f, DustHeight.Low => 24f, DustHeight.Table => 13f, DustHeight.Chest => 3f, _ => -7f
+        DustHeight.Floor => 34f, DustHeight.Low => 24f, DustHeight.Table => 13f, DustHeight.Chest => 3f, _ => 0f
     };
     internal static float MaxDrop(DustHeight height) => height switch
     {
