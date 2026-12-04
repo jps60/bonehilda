@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.45
+
+- The duster loop goes back to her left hip; her hammer hangs on the right.
+- Stand dusting draws it with both hands instead of reaching across her pelvis. Her left hand lifts the duster off the loop and offers it handle-first in front of her. Her right hand takes it from her own side and carries it up to the work. Stowing runs the same in reverse.
+- The draw and stow take a little longer (1.15 s and 1.0 s) to make room for the handoff.
+- While she takes the duster her elbow swings out from her side. The hanging feathers no longer pass through her left thigh.
+
 ## 0.4.44
 
 - Stand dusting gives the skeleton room to move:

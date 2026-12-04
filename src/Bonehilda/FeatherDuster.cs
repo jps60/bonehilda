@@ -21,6 +21,13 @@ internal sealed class FeatherDuster : MonoBehaviour
     internal DusterGrip? Grip => grip;
     internal FeatherDust? Dust => dust;
     internal Transform? Belt => belt;
+    private Vector3 beltRestPosition; private Quaternion beltRestRotation;
+    // The loop is carried by the left hand during a stand-dusting draw; put it back.
+    internal void RestoreBelt()
+    {
+        if (belt == null) return;
+        belt.localPosition = beltRestPosition; belt.localRotation = beltRestRotation;
+    }
     // A deliberate reach, a short turn, then a quicker gathering stroke.
     private static readonly AnimationCurve Travel = new AnimationCurve(
         new Keyframe(0f, 0f, 0f, 0f), new Keyframe(.26f, .49f, 2.6f, 2.6f),
@@ -56,10 +63,11 @@ internal sealed class FeatherDuster : MonoBehaviour
         dust = FeatherDust.Create(transform);
         var hips = animator.GetBoneTransform(HumanBodyBones.Hips);
         belt = Visuals.Child(hips, "BH_DusterLoop");
-        // Right hip, ahead of the belted hammer: the duster hand draws it from its
-        // own side instead of reaching across her pelvis.
-        belt.position = hips.position + transform.right * .25f + transform.forward * .04f + Vector3.up * .13f;
-        belt.rotation = Quaternion.FromToRotation(Vector3.up, -Vector3.up + transform.right * .32f - transform.forward * .12f);
+        // Left hip, opposite the belted hammer. Stand dusting draws it with the
+        // left hand and passes it across in front of her (see StandDustDraft).
+        belt.position = hips.position - transform.right * .21f + transform.forward * .05f + Vector3.up * .14f;
+        belt.rotation = Quaternion.FromToRotation(Vector3.up, -Vector3.up - transform.right * .25f + transform.forward * .04f);
+        beltRestPosition = belt.localPosition; beltRestRotation = belt.localRotation;
         tool = new GameObject("BH_FeatherDuster").transform;
         // Share the dress's matte material rather than inheriting the chest's
         // building shader and its rain/noise sheen on the pale feathers.

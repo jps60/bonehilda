@@ -75,3 +75,14 @@ Per display:
 Still open:
 - **Crystal wall:** reach falls short (median contact error 12 cm).
 - **Armor stand, Asksvin skeleton, Raven adornment:** handle near the display bounds; need dedicated passes.
+
+## 0.4.45 left-hip handoff
+
+Review feedback on 0.4.44: the duster belongs on her left hip, because her hammer hangs on the right.
+
+The loop is back on the left hip. Her left hand lifts the duster out and offers it in front of her belly, and her right hand takes it there, so no arm crosses her pelvis. A cross-body draw with the right hand alone was measured first: the forearm, elbow and hanging feathers went 5–10 cm into her torso and left thigh, so it was dropped.
+
+Measured in the full muted run (all 15 displays; structural checks passed; no sound while unmuted):
+- **Draw and stow:** no duster points inside her legs on any display. While she takes the duster her elbow comes within 2–3 cm of the side of the torso model. The top of her upper arm still registers 4–6 cm against the shoulder end of the oval; it does that in her idle pose too, so it is a limit of the model.
+- **Work:** unchanged from 0.4.44. Contact error is about 0 on the stands, helmet, ward, lava lantern and pot.
+- **Still open:** crystal wall reach (median 12 cm), and dedicated passes for the armor stand, Asksvin skeleton and Raven adornment.

@@ -665,6 +665,7 @@ internal sealed class StandDustDraft : MonoBehaviour
         shoulder.localRotation = shoulderRest; elbow.localRotation = elbowRest; hand.localRotation = handRest;
         freeArm.localRotation = freeArmRest; freeElbow.localRotation = freeElbowRest; freeHand.localRotation = freeHandRest;
         duster.Grip?.Restore();
+        duster.RestoreBelt();
         posed = false;
     }
 
@@ -734,14 +735,27 @@ internal sealed class StandDustDraft : MonoBehaviour
         if (!tool || !plume || grip == null || !belt) return;
         var socket = grip.Socket;
         // Draw and stow share one timeline: e runs 0 -> 1 while drawing, stays 1
-        // while working and runs 1 -> 0 while stowing. Below Grab the hand travels
-        // to the belt loop; the duster changes hands there, then rides up to the
-        // first stroke (or back down from the last one).
+        // while working and runs 1 -> 0 while stowing. The loop hangs on her left
+        // hip (her hammer is on the right): her left hand lifts the duster out and
+        // offers it in front of her, the right hand takes it there at Grab and
+        // carries it to the first stroke. Stowing runs the same in reverse.
         var e = Mathf.Clamp01(Mathf.Min(elapsed / StandDustPolicy.Settle, (plan.Total - elapsed) / StandDustPolicy.Recover));
         const float grab = StandDustPolicy.Grab;
         var carry = Ease(grab, 1, e);
         var body = Ease(0, 1, e);
         var holding = e >= grab;
+        var scale = ShoulderHeight / 1.35f;
+        var lift = Ease(.16f, grab, e);
+        {
+            var f = transform.forward; var r = transform.right;
+            var loop = belt!.position; var loopRotation = belt.rotation;
+            var handoff = hips.position + (f * .40f + Vector3.up * .14f + r * .02f) * scale;
+            var pass = loop + (f * .16f + Vector3.up * .05f) * scale;
+            // Offered handle-first to the right hand, feathers out ahead and to her left.
+            var offered = Quaternion.FromToRotation(Vector3.up, f * .70f - Vector3.up * .45f - r * .35f);
+            belt.position = Bezier(loop, pass, handoff, lift);
+            belt.rotation = Quaternion.Slerp(loopRotation, offered, Ease(.10f, .85f, lift));
+        }
         if (holding && !lent)
         {
             duster.Lent = true; lent = true;
@@ -771,7 +785,9 @@ internal sealed class StandDustDraft : MonoBehaviour
         // Wall faces at working height are dusted upright, not leaning into the wall.
         var lean = plan.Wall && plan.Height >= DustHeight.Table && plan.Height != DustHeight.Overhead
             ? Mathf.Min(StandDustPolicy.Lean(plan.Height), 5f) : StandDustPolicy.Lean(plan.Height);
-        var torso = Quaternion.AngleAxis(yaw * body, Vector3.up) * Quaternion.AngleAxis(lean * body, right);
+        // Square up and look down a little at the handoff in front of her.
+        var draw = Ease(0, grab, e) * (1 - Ease(grab, grab + .32f, e));
+        var torso = Quaternion.AngleAxis(yaw * body - 4f * draw, Vector3.up) * Quaternion.AngleAxis(lean * body + 4f * draw, right);
         spine.rotation = torso * spine.rotation;
 
         var armSpan = Vector3.Distance(shoulder.position, elbow.position) + Vector3.Distance(elbow.position, hand.position);
@@ -794,8 +810,14 @@ internal sealed class StandDustDraft : MonoBehaviour
         var floor = plan.Height == DustHeight.Floor;
         var rest = floor
             ? freeKnee.position + Vector3.up * .06f + forward * .04f - right * .02f
-            : freeThigh.position + width * (Vector3.up * .42f - right * .30f + forward * .06f);
-        DustingStance.Reach(freeArm, freeElbow, freeHand.position, rest, floor ? -right - forward * .45f : -right - forward * .55f, body);
+            : freeThigh.position + width * (Vector3.up * .50f - right * .30f - forward * .14f);
+        // While drawing, the spare hand holds the stem just below the feathers and
+        // carries the loop's duster to the handoff, then returns to its rest.
+        var hold = Ease(0, .16f, e) * (1 - Ease(grab, grab + .20f, e));
+        var stem = belt!.position + belt.rotation * Vector3.up * (.10f * scale);
+        var restPole = floor ? -right - forward * .45f : -right - forward * .55f;
+        DustingStance.Reach(freeArm, freeElbow, freeHand.position, Vector3.Lerp(rest, stem, hold),
+            Vector3.Lerp(restPole, -right * .85f - Vector3.up * .45f + forward * .10f, hold), Mathf.Max(body, hold));
 
         // Right arm. Work pose: the duster lies along the planned handle
         // direction and the outermost feathers meet the contact point. The roll
@@ -822,17 +844,12 @@ internal sealed class StandDustDraft : MonoBehaviour
         var grabRotation = Quaternion.FromToRotation(work * socketRotation * Vector3.up, beltUp) * work;
         var grabWrist = belt.position - grabRotation * socketOffset;
 
-        // The belt loop sits on her right hip. The reach runs down her own side to
-        // it, and the carry swings forward and up from that hip before tipping the
-        // feathers over, so the arm and duster stay outside her pelvis and legs.
-        var scale = ShoulderHeight / 1.35f;
+        // The right hand meets the offered duster in front of her, a short reach
+        // forward from her own side, then carries it up and out to the work.
         var restWrist = hand.position; var restHand = hand.rotation;
-        var reach = Ease(0, grab, e);
-        var front = hips.position + forward * (.40f * scale);
-        var reachControl = Vector3.Lerp(restWrist, grabWrist, .5f) + right * (.06f * scale) + forward * (.08f * scale);
-        // Her right leg leads in her stance: lift straight up and out from the hip
-        // before going forward, so the hanging feathers clear the front thigh.
-        var carryControl = grabWrist + Vector3.up * (.42f * scale) + right * (.10f * scale);
+        var reach = Ease(.10f, grab, e);
+        var reachControl = Vector3.Lerp(restWrist, grabWrist, .5f) + (forward * .10f + right * .05f) * scale;
+        var carryControl = grabWrist + (Vector3.up * .30f + right * .12f + forward * .04f) * scale;
         Vector3 wristTarget; Quaternion handTarget;
         if (!holding)
         {
@@ -841,15 +858,15 @@ internal sealed class StandDustDraft : MonoBehaviour
         }
         else
         {
-            // Two bends: up and out from the hip, then in to the work from the front
-            // and right, so neither carry nor stow crosses her torso.
+            // Two bends: up and out from the handoff, then in to the work from the
+            // front and right, so neither carry nor stow crosses her torso.
             var approach = workWrist + (forward * .14f + right * .16f) * scale;
             wristTarget = Cubic(grabWrist, carryControl, approach, workWrist, Ease(0, .90f, carry));
             handTarget = Quaternion.Slerp(grabRotation, work, Ease(.12f, .90f, carry));
         }
         var workPole = plan.Height == DustHeight.Overhead ? right * .95f - forward * .10f - Vector3.up * .15f
             : right * 1.0f - Vector3.up * .45f - forward * .08f;
-        var pole = Vector3.Lerp(right * .90f - forward * .30f - Vector3.up * .10f, workPole, carry);
+        var pole = Vector3.Lerp(right * 1.0f - Vector3.up * .15f - forward * .12f, workPole, carry);
         // Solve, then swing the elbow away from any part of her body the arm or
         // duster would pass through, and solve again.
         for (var attempt = 0; attempt < 4; attempt++)

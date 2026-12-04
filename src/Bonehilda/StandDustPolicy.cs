@@ -24,9 +24,10 @@ internal readonly struct DustKey
 // snaps them to the visible mesh and keeps the handle outside it.
 internal static class StandDustPolicy
 {
-    // Settle: reach to the belt, draw the duster and carry it to the first stroke.
+    // Settle: the left hand lifts the duster off its loop and offers it in front
+    // of her, the right hand takes it (at Grab) and carries it to the first stroke.
     // Recover: the same in reverse, ending with the duster back in its loop.
-    internal const float Settle = 1.0f, Recover = .90f, Grab = .38f;
+    internal const float Settle = 1.15f, Recover = 1.0f, Grab = .44f;
     internal const int FamilyCount = 5;
 
     internal static string? Kind(string prefab, bool itemStand, bool armorStand, bool ward, bool container)
